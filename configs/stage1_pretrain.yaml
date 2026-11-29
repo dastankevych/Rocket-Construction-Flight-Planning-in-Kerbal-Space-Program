@@ -43,22 +43,19 @@ modes:
       target_bytes: 2500000
     physics_sample_max_bytes: 10000000
   medium:
-    # Balanced pretrain corpus (~100-150 MB clean text / ~25M-40M tokens) for first GPU training run
+    # Balanced high-signal physics/math/spaceflight corpus (~100-125 MB clean text)
     fineweb_edu:
-      target_docs: 9000
-      max_scan: 140000
+      target_docs: 8000
+      max_scan: 350000
       target_bytes: 55000000
-      min_keyword_hits: 1
     wikipedia:
-      target_docs: 3000
-      max_scan: 90000
-      target_bytes: 30000000
-      min_keyword_hits: 1
+      target_docs: 2500
+      max_scan: 300000
+      target_bytes: 25000000
     open_web_math:
-      target_docs: 7500
-      max_scan: 35000
+      target_docs: 7000
+      max_scan: 120000
       target_bytes: 45000000
-      min_keyword_hits: 1
     physics_sample_max_bytes: 20000000
   full:
     # Full GPU-scale pretrain corpus (~2-4 GB total across sources)
@@ -82,31 +79,134 @@ sources:
     config_name: sample-10BT
     split: train
     text_field: text
-    min_keyword_hits: 2
-    parquet_files:
-      - sample/10BT/000_00000.parquet
-      - sample/10BT/001_00000.parquet
-    keywords:
+    min_keyword_hits: 3
+    parquet_glob: sample/10BT/*.parquet
+    anchor_keywords:
       - physics
-      - rocket
       - orbital mechanics
       - orbital velocity
-      - thrust
+      - rocket
+      - rocketry
+      - spacecraft
       - propulsion
       - aerodynamics
-      - spacecraft
-      - delta-v
-      - specific impulse
-      - tsiolkovsky
       - kepler
+      - tsiolkovsky
+      - specific impulse
+      - delta-v
+      - escape velocity
+      - gravitation
+      - kinematics
+      - thermodynamics
+      - fluid dynamics
+      - astronautics
+      - astrophysics
+      - launch vehicle
+      - thruster
+      - reentry
+      - apoapsis
+      - periapsis
+      - apogee
+      - perigee
+      - mach number
+      - centripetal
+      - ballistics
+      - satellite
+    keywords:
+      - physics
+      - orbital mechanics
+      - orbital velocity
+      - rocket
+      - rocketry
+      - spacecraft
+      - propulsion
+      - aerodynamics
+      - kepler
+      - tsiolkovsky
+      - specific impulse
+      - delta-v
+      - escape velocity
+      - gravitation
+      - kinematics
+      - thermodynamics
+      - fluid dynamics
+      - astronautics
+      - astrophysics
+      - launch vehicle
+      - thruster
+      - reentry
+      - apoapsis
+      - periapsis
+      - apogee
+      - perigee
+      - mach number
+      - centripetal
+      - ballistics
+      - satellite
+      - mass ratio
+      - center of mass
+      - gravitational
       - gravity
+      - velocity
       - acceleration
       - trajectory
+      - thrust
       - propellant
       - aerospace
-      - thermodynamics
       - atmospheric drag
-      - mass
+      - momentum
+      - angular momentum
+      - kinetic energy
+      - potential energy
+      - impulse
+      - inertia
+      - torque
+      - nozzle
+      - exhaust velocity
+      - supersonic
+      - hypersonic
+      - altitude
+      - orbit
+      - booster
+      - payload
+      - pressure
+      - density
+      - friction
+      - drag
+      - lift
+    exclude_keywords:
+      - protein
+      - cell biology
+      - knee injury
+      - footwear
+      - city council
+      - dinosaur
+      - recipe
+      - cooking
+      - cookbook
+      - shopping cart
+      - mortgage
+      - real estate
+      - stock market
+      - cryptocurrency
+      - horoscope
+      - astrology
+      - celebrity
+      - box office
+      - movie review
+      - music album
+      - football
+      - basketball
+      - baseball
+      - golf
+      - tennis
+      - pickup truck
+      - f-150
+      - roof crush
+      - uilleann
+      - treadmill
+      - nutrition
+      - diet
 
   wikipedia:
     dataset_name: wikimedia/wikipedia
@@ -115,9 +215,40 @@ sources:
     text_field: text
     title_field: title
     min_keyword_hits: 2
-    parquet_files:
-      - 20231101.en/train-00000-of-00041.parquet
-      - 20231101.en/train-00001-of-00041.parquet
+    parquet_glob: 20231101.en/*.parquet
+    anchor_keywords:
+      - spaceflight
+      - orbital mechanics
+      - rocketry
+      - rocket engine
+      - aerospace engineering
+      - classical mechanics
+      - launch vehicle
+      - spacecraft
+      - specific impulse
+      - delta-v
+      - astrodynamics
+      - kepler
+      - apoapsis
+      - periapsis
+      - gravity turn
+      - liquid-propellant
+      - solid-propellant
+      - orbital velocity
+      - escape velocity
+      - artificial satellite
+      - rocket stage
+      - thruster
+      - heat shield
+      - atmospheric entry
+      - reentry
+      - hohmann transfer
+      - tsiolkovsky
+      - aerodynamic drag
+      - rocket propulsion
+      - sounding rocket
+      - space station
+      - lunar orbit
     keywords:
       - spaceflight
       - orbital mechanics
@@ -139,33 +270,152 @@ sources:
       - apoapsis
       - periapsis
       - gravity turn
+      - orbital velocity
+      - escape velocity
+      - artificial satellite
+      - rocket stage
+      - thruster
+      - heat shield
+      - atmospheric entry
+      - reentry
+      - hohmann transfer
+      - tsiolkovsky
+      - aerodynamic drag
+      - rocket propulsion
+      - sounding rocket
+      - space station
+      - lunar orbit
+    exclude_keywords:
+      - cruise ship
+      - touring car
+      - high school
+      - oil tanker
+      - freight transport
+      - racing team
+      - motorsport
+      - football
+      - basketball
+      - baseball
+      - cricket
+      - ice hockey
+      - studio album
+      - television series
+      - film director
+      - novelist
+      - politician
+      - municipality
+      - passenger ship
+      - cargo ship
+      - warship
+      - battleship
+      - destroyer
+      - submarine
+      - locomotive
+      - railroad
+      - t2-se-a2
 
   open_web_math:
     dataset_name: open-web-math/open-web-math
     config_name: null
     split: train
     text_field: text
-    min_keyword_hits: 1
-    parquet_files:
-      - data/train-00000-of-00114-5a023365406cb9c4.parquet
-      - data/train-00001-of-00114-e32fc2813a15f61c.parquet
-    keywords:
+    min_keyword_hits: 3
+    parquet_glob: data/*.parquet
+    anchor_keywords:
+      - differential equation
+      - calculus
+      - linear algebra
+      - classical mechanics
+      - kinematics
+      - orbital
+      - trajectory
       - physics
-      - velocity
-      - acceleration
-      - differential
+      - newton
+      - lagrangian
+      - hamiltonian
+      - runge-kutta
+      - euler method
+      - ode
+      - pde
+      - vector calculus
+      - trigonometry
       - logarithm
-      - integral
-      - equation
+      - exponential
       - gravity
-      - mass
+      - momentum
+      - angular velocity
+      - acceleration
+      - projectile
+      - numerical analysis
+      - matrix
+      - eigenvalue
+      - taylor series
+      - fourier
+    keywords:
+      - differential equation
+      - calculus
+      - linear algebra
+      - classical mechanics
+      - kinematics
+      - orbital
+      - trajectory
+      - physics
+      - newton
+      - lagrangian
+      - hamiltonian
+      - runge-kutta
+      - euler method
+      - ode
+      - pde
+      - vector calculus
+      - trigonometry
+      - logarithm
+      - exponential
+      - gravity
+      - momentum
+      - angular velocity
+      - acceleration
+      - projectile
+      - numerical analysis
+      - matrix
+      - eigenvalue
+      - taylor series
+      - fourier
+      - velocity
+      - differential
+      - integral
       - force
       - energy
-      - momentum
-      - calculus
       - vector
       - mechanics
-      - trajectory
+      - thrust
+      - aerodynamics
+      - gravitation
+      - thrust-to-weight
+      - optimization
+    exclude_keywords:
+      - protein
+      - nanoparticle
+      - chemical shift
+      - enzyme
+      - genome
+      - dna
+      - rna
+      - patient
+      - clinical trial
+      - currency
+      - exchange rate
+      - forex
+      - interest rate
+      - stock price
+      - option pricing
+      - black-scholes
+      - portfolio
+      - latex
+      - bibtex
+      - curriculum vitae
+      - research interests
+      - blog post
 
 training:
   seq_len: 1024

@@ -52,11 +52,30 @@ class SourceFilterConfig:
     max_scan: int
     target_bytes: int | None = None
     parquet_files: tuple[str, ...] = ()
+    parquet_glob: str | None = None
+    anchor_keywords: tuple[str, ...] = ()
+    exclude_keywords: tuple[str, ...] = ()
+
+
+BOILERPLATE_PATTERN: re.Pattern[str] = re.compile(
+    r"(?:you are not permitted to download"
+    r"|printer-friendly format"
+    r"|all questions"
+    r"|questions with no upvoted"
+    r"|difference between revisions"
+    r"|cookie policy"
+    r"|subscribe to our newsletter"
+    r"|curriculum vitae"
+    r"|sign up or log in)",
+    flags=re.IGNORECASE,
+)
 
 
 def compile_keyword_pattern(keywords: Iterable[str]) -> re.Pattern[str]:
     """Compile a case-insensitive word-boundary regex for fast multi-keyword matching."""
     escaped = [re.escape(kw.strip()) for kw in keywords if kw.strip()]
+    if not escaped:
+        return re.compile(r"(?!x)x")
     return re.compile(r"\b(?:" + "|".join(escaped) + r")\b", flags=re.IGNORECASE)
 
 
@@ -75,8 +94,10 @@ def passes_text_filter(
     min_chars: int = 250,
     max_chars: int = 25_000,
     title: str | None = None,
+    anchor_pattern: re.Pattern[str] | None = None,
+    exclude_pattern: re.Pattern[str] | None = None,
 ) -> bool:
-    """Check length bounds, ASCII legibility, and distinct keyword hits."""
+    """Check length bounds, ASCII legibility, boilerplate/noise rejection, and keyword hits."""
     if not text:
         return False
     n = len(text)
@@ -87,7 +108,15 @@ def passes_text_filter(
     if ascii_chars / min(n, 2000) < 0.85:
         return False
 
+    if text.count("||") >= 3 or BOILERPLATE_PATTERN.search(text) is not None:
+        return False
+
     search_blob = f"{title}\n{text}" if title else text
+    if exclude_pattern is not None and exclude_pattern.search(search_blob) is not None:
+        return False
+    if anchor_pattern is not None and anchor_pattern.search(search_blob) is None:
+        return False
+
     hits: set[str] = set()
     for match in pattern.finditer(search_blob):
         hits.add(match.group(0).lower())
@@ -219,8 +248,24 @@ def _iter_parquet_rows(source_cfg: SourceFilterConfig) -> Iterator[dict[str, Any
     if source_cfg.title_field:
         columns.append(source_cfg.title_field)
 
-    for rel_path in source_cfg.parquet_files:
-        hf_path = f"datasets/{source_cfg.dataset_name}/{rel_path}"
+    if source_cfg.parquet_files:
+        shard_paths = [
+            p if p.startswith("datasets/") else f"datasets/{source_cfg.dataset_name}/{p}"
+            for p in source_cfg.parquet_files
+        ]
+    elif source_cfg.parquet_glob:
+        glob_pattern = (
+            source_cfg.parquet_glob
+            if source_cfg.parquet_glob.startswith("datasets/")
+            else f"datasets/{source_cfg.dataset_name}/{source_cfg.parquet_glob}"
+        )
+        shard_paths = sorted(fs.glob(glob_pattern))
+        if not shard_paths:
+            raise FileNotFoundError(f"No parquet shards matched glob: {glob_pattern}")
+    else:
+        shard_paths = []
+
+    for hf_path in shard_paths:
         with fs.open(hf_path, "rb") as f:
             pf = pq.ParquetFile(f)
             for rg_idx in range(pf.num_row_groups):
@@ -247,7 +292,18 @@ def collect_filtered_documents(
         return [], 0
 
     pattern = compile_keyword_pattern(source_cfg.keywords)
-    if source_cfg.parquet_files:
+    anchor_pattern = (
+        compile_keyword_pattern(source_cfg.anchor_keywords)
+        if source_cfg.anchor_keywords
+        else None
+    )
+    exclude_pattern = (
+        compile_keyword_pattern(source_cfg.exclude_keywords)
+        if source_cfg.exclude_keywords
+        else None
+    )
+
+    if source_cfg.parquet_files or source_cfg.parquet_glob:
         iterator: Iterator[dict[str, Any]] = _iter_parquet_rows(source_cfg)
         ds_ref = None
     else:
@@ -281,6 +337,8 @@ def collect_filtered_documents(
                 min_chars=min_chars,
                 max_chars=max_chars,
                 title=str(raw_title) if raw_title else None,
+                anchor_pattern=anchor_pattern,
+                exclude_pattern=exclude_pattern,
             ):
                 digest = text_sha1(cleaned)
                 if digest not in seen_hashes:
@@ -326,7 +384,10 @@ def _build_source_configs(cfg: dict[str, Any], mode: str) -> list[SourceFilterCo
                 target_docs=int(lim["target_docs"]),
                 max_scan=int(lim["max_scan"]),
                 target_bytes=int(target_bytes) if target_bytes is not None else None,
-                parquet_files=tuple(s.get("parquet_files", ())),
+                parquet_files=tuple(lim.get("parquet_files", s.get("parquet_files", ()))),
+                parquet_glob=lim.get("parquet_glob", s.get("parquet_glob")),
+                anchor_keywords=tuple(lim.get("anchor_keywords", s.get("anchor_keywords", ()))),
+                exclude_keywords=tuple(lim.get("exclude_keywords", s.get("exclude_keywords", ()))),
             )
         )
     return result

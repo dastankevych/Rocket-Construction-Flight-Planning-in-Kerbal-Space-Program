@@ -76,9 +76,8 @@ def simulate_ascent_3d(rocket, flight_plan):
         fuel_burned = (thrust / (rocket.current_stage.isp(rho) * G0)) * dt
         rocket.burn_fuel(fuel_burned)  # При выгорании — автосброс ступени
 
-        # 4. Перегрузка G: только измеряется для телеметрии (в KSP предела перегрузки нет)
+        # 4. Перегрузка G: только измеряется и пишется в лог (в KSP предела перегрузки нет)
         g_load = (thrust - drag_force) / (rocket.total_mass * G0)
-        logs.max_g = max(logs.max_g, g_load)
 
         # 5. Интегрирование ускорения и обновление высоты/скорости
         gravity = G0 * ((R_KERBIN / (R_KERBIN + alt)) ** 2)

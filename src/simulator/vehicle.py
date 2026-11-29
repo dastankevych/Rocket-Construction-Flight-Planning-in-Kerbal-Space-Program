@@ -446,10 +446,10 @@ class Vehicle:
     def control_side_force_kN(self, p_atm: float, throttle: float) -> float:
         """Force-equivalent authority resisting aerodynamic overturning, kN.
 
-        Gimbal side force + REACTION_WHEEL torque + the command pod / probe core's small built-in
-        wheel, torques converted to side force over CONTROL_LEVER_M. The built-in wheel can hold
-        against small aero moments but is too weak to steer a launch vehicle (see
-        `has_pitch_authority`).
+        Gimbal side force + REACTION_WHEEL torque + the Mk1 pod's built-in wheel (5 kN*m, as in
+        KSP), torques converted to side force over CONTROL_LEVER_M. The built-in wheel helps hold
+        against aero moments, but the sim never lets it steer (see `has_pitch_authority`): an
+        open question vs the game, where the pod wheel equals a REACTION_WHEEL.
         """
         torque = (
             self.reaction_wheels() * SIM_PARAMS["REACTION_WHEEL_TORQUE_KNM"]

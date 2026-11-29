@@ -27,19 +27,19 @@ from simulator.mission import DesignError
 from simulator.parts import (
     KSP_DRAG_CUBES,
     KSP_DRAG_CUBES_SHROUDED,
+    KSP_PARTS_CATALOG,
     PAYLOAD_CATALOG,
-    PAYLOAD_DRAG_CUBE,
-    PAYLOAD_PROXY_MASS_T,
+    PAYLOAD_CORE_CUBES,
     DragCube,
     PartSpec,
     parse_stage_tokens,
+    payload_build,
+    stage_layout,
 )
 
 G0 = KERBIN_CONSTANTS["G0"]
-# Parts that stack along the rocket axis (wheels and parachutes sit inside the stack and never
-# change its outline; fins and radial SRBs are side-mounted).
-_STACK_CATEGORIES = ("payload", "fuel_tank", "liquid_engine", "decoupler", "aero_nosecone")
-_STACK_TOKENS_EXTRA = ("HEATSHIELD_1M",)
+# Stack layout (what stacks, what is surface-mounted, in which order) comes from
+# simulator.parts.stage_layout, shared with the .craft exporter.
 _LIFTING_SURFACES = ("FINS_BASIC",)  # ModuleLiftingSurface: lift/drag curves, no drag cube
 _NO_BODY_LIFT = ("PARACHUTE_MK16",)  # bodyLiftMultiplier = 0 in its part cfg
 # Measured in KSP 1.12: the Terrier flies with its shroud ("Fairing") drag cube even with nothing
@@ -93,11 +93,14 @@ class Stage:
     srbs: list[SrbState]
     has_decoupler: bool
     n_reaction_wheels: int
-    axial: tuple[tuple[str, float], ...]  # stack parts top-down: (token, mass t); nose cone first
+    # stack parts top-down: (token, mass t); a payload is its command part (payload token) followed
+    # by its ballast tanks, as built in the game (simulator.parts.payload_build)
+    axial: tuple[tuple[str, float], ...]
     radial: tuple[tuple[str, int], ...]  # side-mounted parts with drag: (token, count)
     sym_fins: int
-    asym_fins: int
+    unpaired_fins: int  # single fins (no SYM): nothing balances their roll torque
     payload_mass_t: float
+    payload_torque_knm: float  # built-in wheel of the payload's command part
     cost: int
 
     @property
@@ -118,9 +121,13 @@ class Stage:
         return bool(self.liquid_engines or self.srbs)
 
 
-def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
+def _build_stage(number: int, role: str, tokens: list[str], *, top_stage: bool) -> Stage:
     try:
         summary = parse_stage_tokens(list(tokens))
+        layout = stage_layout(summary.items, top_stage=top_stage)
+        builds = {
+            t: payload_build(PAYLOAD_CATALOG[t].m_wet) for t in layout.axial if t in PAYLOAD_CATALOG
+        }
     except (KeyError, ValueError) as exc:
         raise DesignError(f"Stage {number}: {exc}") from exc
 
@@ -128,19 +135,11 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
     cost = 0
     engines: list[EngineGroup] = []
     srbs: list[SrbState] = []
-    srb_groups: list[EngineGroup] = []
-    n_wheels = sym_fins = asym_fins = 0
+    n_wheels = sym_fins = unpaired_fins = 0
     has_decoupler = False
-    axial: list[tuple[str, float]] = []
-    radial: list[tuple[str, int]] = []
 
     for spec, count in summary.items:
         cost += spec.cost * count
-        if spec.category in _STACK_CATEGORIES or spec.token in _STACK_TOKENS_EXTRA:
-            if count == 1:
-                axial.append((spec.token, spec.m_wet))
-            else:  # several identical stack parts side by side
-                radial.append((spec.token, count))
         if spec.category == "fuel_tank":
             dry += spec.m_dry * count
             liquid += spec.fuel_mass * count
@@ -151,7 +150,6 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
             dry += spec.m_dry * count
             group = EngineGroup(spec, count)
             srbs.append(SrbState(group, spec.fuel_mass * count))
-            srb_groups.append(group)
         else:
             dry += spec.m_dry * count
             if spec.category == "payload":
@@ -161,22 +159,19 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
             elif spec.category == "control":
                 n_wheels += count
             elif spec.category == "aero_fin":
-                radial.append((spec.token, count))
                 if count >= 3:
                     sym_fins += count
-                else:
-                    asym_fins += count
+                elif count == 1:  # a SYM_X2 pair sits 180 deg apart: its roll torques cancel
+                    unpaired_fins += count
 
-    # SRBs are radial strap-ons when mirrored (x2+) or mounted beside a liquid core;
-    # a lone SRB in a stage without tanks/engines is the core stack itself.
-    has_liquid_core = bool(engines) or liquid > 0.0
-    for g in srb_groups:
-        if g.count >= 2 or has_liquid_core:
-            radial.append((g.spec.token, g.count))
+    axial: list[tuple[str, float]] = []
+    for token in layout.axial:
+        if token in builds:
+            b = builds[token]
+            axial.append((token, b.core_mass_t))
+            axial += [(t, KSP_PARTS_CATALOG[t].m_dry + fuel) for t, fuel in b.ballast]
         else:
-            axial.append((g.spec.token, g.spec.m_wet))
-    # A nose cone belongs on top of its stage's stack (below a stage above, it is occluded).
-    axial.sort(key=lambda item: item[0] != "NOSECONE_AERO")
+            axial.append((token, KSP_PARTS_CATALOG[token].m_wet))
 
     return Stage(
         number=number,
@@ -190,10 +185,11 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
         has_decoupler=has_decoupler,
         n_reaction_wheels=n_wheels,
         axial=tuple(axial),
-        radial=tuple(radial),
+        radial=layout.radial,
         sym_fins=sym_fins,
-        asym_fins=asym_fins,
+        unpaired_fins=unpaired_fins,
         payload_mass_t=payload,
+        payload_torque_knm=sum(b.torque_knm for b in builds.values()),
         cost=cost,
     )
 
@@ -217,7 +213,7 @@ class Vehicle:
     )
     _core_radius: float = field(default=0.0, repr=False)
     _wheels: int = field(default=0, repr=False)
-    _asym_fins: int = field(default=0, repr=False)
+    _unpaired_fins: int = field(default=0, repr=False)
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -250,7 +246,7 @@ class Vehicle:
                 )
             if not all(isinstance(p, str) for p in parts):
                 raise DesignError(f"Stage #{i}: part tokens must be strings")
-            stages.append(_build_stage(number, role, list(parts)))
+            stages.append(_build_stage(number, role, list(parts), top_stage=i == 0))
         v = cls(stages=stages, attached=list(stages), active_idx=len(stages) - 1)
         if not any(s.has_engines for s in stages):
             raise DesignError("Rocket has no engines")
@@ -358,12 +354,8 @@ class Vehicle:
         axial = [item for s in self.attached for item in s.axial]
         cubes = []
         for i, (token, mass) in enumerate(axial):
-            if token in PAYLOAD_CATALOG:
-                k = max(1.0, mass / PAYLOAD_PROXY_MASS_T)  # heavier payload: longer capsule body
-                base = PAYLOAD_DRAG_CUBE
-                cubes.append(
-                    DragCube(base.top, base.bottom, tuple((a * k, d) for a, d in base.sides))
-                )
+            if token in PAYLOAD_CATALOG:  # its command part; ballast tanks follow as tanks
+                cubes.append(PAYLOAD_CORE_CUBES[payload_build(PAYLOAD_CATALOG[token].m_wet).core])
             elif token in KSP_DRAG_CUBES_SHROUDED and (
                 i < len(axial) - 1 or token in _ALWAYS_SHROUDED
             ):
@@ -433,7 +425,7 @@ class Vehicle:
         self._fins = fins
         self._core_radius = math.sqrt(core / math.pi)
         self._wheels = sum(s.n_reaction_wheels for s in self.attached)
-        self._asym_fins = sum(s.asym_fins for s in self.attached)
+        self._unpaired_fins = sum(s.unpaired_fins for s in self.attached)
         self._drag_tables = (face_sum_table(tip), face_sum_table(tail), face_sum_table(side))
         self._aero_key = key
 
@@ -460,9 +452,15 @@ class Vehicle:
         """Symmetric (x3+) fins on the bottom-most attached stage move CoP behind CoM."""
         return bool(self.attached) and self.attached[-1].sym_fins >= 3
 
-    def asymmetric_fin_count(self) -> int:
+    def unpaired_fin_count(self) -> int:
+        """Fins without a mirror partner (a lone FINS_BASIC): their lift rolls the rocket."""
         self._refresh_aero()
-        return self._asym_fins
+        return self._unpaired_fins
+
+    def roll_inertia_kgm2(self) -> float:
+        """Roll moment of inertia: solid cylinder of the core radius, kg*m^2."""
+        r = self.core_radius_m()
+        return 0.5 * self.mass_t * 1000.0 * r * r
 
     def reaction_wheels(self) -> int:
         self._refresh_aero()
@@ -481,14 +479,13 @@ class Vehicle:
     def control_side_force_kN(self, p_atm: float, throttle: float) -> float:
         """Force-equivalent authority resisting aerodynamic overturning, kN.
 
-        Gimbal side force + REACTION_WHEEL torque + the Mk1 pod's built-in wheel (5 kN*m, as in
-        KSP), torques converted to side force over CONTROL_LEVER_M. The built-in wheel helps hold
-        against aero moments, but the sim never lets it steer (see `has_pitch_authority`): an
-        open question vs the game, where the pod wheel equals a REACTION_WHEEL.
+        Gimbal side force + REACTION_WHEEL torque + the payload command part's built-in wheel
+        (Mk1 pod 5 kN*m, RC-001S probe 0.5 kN*m, as in KSP), torques converted to side force over
+        CONTROL_LEVER_M. The built-in wheel helps hold against aero moments, but never steers
+        (see `has_pitch_authority`; KSPSIM_RELIANT confirms it in the game).
         """
-        torque = (
-            self.reaction_wheels() * SIM_PARAMS["REACTION_WHEEL_TORQUE_KNM"]
-            + SIM_PARAMS["COMMAND_POD_TORQUE_KNM"]
+        torque = self.reaction_wheels() * SIM_PARAMS["REACTION_WHEEL_TORQUE_KNM"] + sum(
+            s.payload_torque_knm for s in self.attached
         )
         return self.gimbal_side_force_kN(p_atm, throttle) + torque / SIM_PARAMS["CONTROL_LEVER_M"]
 
@@ -498,13 +495,17 @@ class Vehicle:
     def roll_authority_dps2(self, p_atm: float, throttle: float) -> float:
         """Max roll acceleration from reaction wheels and differential gimbal, deg/s^2.
 
-        A single gimballed engine on the centreline cannot produce roll torque (as in KSP);
-        two or more engines in one group can, through differential gimbal.
+        Wheels: REACTION_WHEEL parts and the payload command part's built-in wheel (KSP's SAS
+        uses every wheel on roll). A single gimballed engine on the centreline cannot produce
+        roll torque (as in KSP); two or more engines in one group can, through differential
+        gimbal.
         """
-        mass_kg = self.mass_t * 1000.0
         r = self.core_radius_m()
-        inertia = 0.5 * mass_kg * r * r  # solid cylinder about its long axis, kg*m^2
-        torque_nm = self.reaction_wheels() * SIM_PARAMS["REACTION_WHEEL_TORQUE_KNM"] * 1000.0
+        inertia = self.roll_inertia_kgm2()
+        torque_nm = 1000.0 * (
+            self.reaction_wheels() * SIM_PARAMS["REACTION_WHEEL_TORQUE_KNM"]
+            + sum(s.payload_torque_knm for s in self.attached)
+        )
         a = self.active
         if a is not None and a.liquid_can_fire and throttle > 0.0:
             for e in a.liquid_engines:

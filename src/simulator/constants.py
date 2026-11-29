@@ -248,7 +248,6 @@ SIM_PARAMS: dict[str, float] = {
     # --- Aerodynamics ---
     "RING_MIN_AREA_M2": 0.1,             # Smaller diameter steps between stack parts are ignored
     "DEFAULT_STACK_AREA_M2": 1.2,        # Frontal area when no tank defines it (1.25m payload)
-    "CN_ALPHA_PER_RAD": 2.0,             # Slender-body normal-force slope (per radian of AoA)
     "BODY_LIFT_AREA_PER_SIDE": 0.83,     # calib: KSP body-lift area per m^2 of stack side face
     "BODY_LIFT_AREA_PER_RADIAL_SIDE": 0.6,  # calib: same for radial parts (partly occluded)
     "GIMBAL_TRIM_FIN": 0.74,             # calib: gimbal side force per kN of fin normal force
@@ -268,14 +267,13 @@ SIM_PARAMS: dict[str, float] = {
     "TRIM_MAX_DV_MS": 100.0,             # Trim is a touch-up only: skipped if it would cost more
     "MIN_FINE_THROTTLE": 0.05,           # Lowest throttle used by the fine-targeting taper
     # --- 3D stability & control ---
-    "AERO_LEVER_RATIO": 3.0,             # calib: CoP lever / gimbal lever for a finless stack
     "STABLE_FLIP_AOA_DEG": 30.0,         # finned stack tumbles past the fin lift peak (sin a 0.5)
     "FLIP_MIN_Q_PA": 2_000.0,            # calib: below this q (~30 km+) stacks drift, never tumble
     "REACTION_WHEEL_TORQUE_KNM": 5.0,    # Small Inline Reaction Wheel torque (KSP stock), kN*m
     "COMMAND_POD_TORQUE_KNM": 5.0,       # Mk1 pod built-in wheel (KSP stock); holds, never steers
     "CONTROL_LEVER_M": 4.0,              # calib: lever converting wheel torque into side force, m
     "NO_CONTROL_MAX_ERR_DEG": 10.0,      # Attitude error in air w/o authority -> ERR_NO_CONTROL
-    "ROLL_DISTURB_DPS2_PER_KPA_FIN": 0.75,  # calib: roll accel per kPa of q per asymmetric fin
+    "FIN_COL_OUT_M": 0.1697,             # basicFin CoLOffset: lift acts this far out of its root
     "ROLL_SPIN_LIMIT_DPS": 40.0,         # Roll rate that counts as an uncontrollable spin
     # --- Milestone tolerances (defaults; a milestone may override them) ---
     "ALT_TOL_MIN_M": 2_000.0,            # Ap/Pe tolerance: max(ALT_TOL_MIN_M, ALT_TOL_FRAC * alt)

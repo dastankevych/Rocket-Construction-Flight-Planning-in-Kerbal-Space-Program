@@ -23,7 +23,15 @@ from pathlib import Path
 from typing import Any
 
 from demo.ksp_files import DEFAULT_KSP, craft_part_blocks, floats, load_part_configs, value
-from simulator.parts import PAYLOAD_CATALOG, get_part_spec, parse_stage_tokens
+from simulator.parts import (
+    KSP_PARTS_CATALOG,
+    PAYLOAD_CATALOG,
+    PAYLOAD_CORES,
+    get_part_spec,
+    parse_stage_tokens,
+    payload_build,
+    stage_layout,
+)
 
 # Simulator token -> KSP part config name (GameData/Squad/Parts).
 KSP_PART_NAME: dict[str, str] = {
@@ -47,23 +55,24 @@ KSP_PART_NAME: dict[str, str] = {
     "HEATSHIELD_1M": "HeatShield1",
     "PARACHUTE_MK16": "parachuteSingle",
 }
-PAYLOAD_PART = "mk1pod_v2"
 # Parts never saved in any stock craft borrow the module state of their predecessor model
 # (KSP matches module data by name and leaves modules without saved data at their defaults).
 TEMPLATE_FALLBACK = {"liquidEngine2.v2": "liquidEngine2", "liquidEngine.v2": "liquidEngine"}
-# Basic fin on a 1.25 m tank, as placed in the stock "Kerbal 1-5": radius, height above the
-# tank's bottom node; yaw = 180 deg - azimuth of the fin around the tank.
-FIN_RADIUS_M = 0.622321188
+# Basic fin on a 1.25 m tank, as placed in the stock "Kerbal 1-5": its root sits this far inside
+# the tank's surface (0.625 m radius), this high above the tank's bottom node; yaw = 180 deg -
+# azimuth of the fin around the tank. Wider hosts (Jumbo-64) keep the same inset.
+FIN_INSET_M = 0.625 - 0.622321188
 FIN_ABOVE_BOTTOM_M = 0.48277504
 SANITIZE = {
     "thrustPercentage": "100",
     "gimbalLimiter": "100",
     "gimbalLock": "False",
     "authorityLimiter": "100",
-    "flowState": "True",
-    "stagingEnabled": "True",
 }
-_STACK_ORDER = {"NOSECONE_AERO": 0, "DECOUPLER": 1, "REACTION_WHEEL": 3}
+# Modules kept out of the staging sequence (as in their part configs): the heat shield's built-in
+# decoupler and fairing would drop the payload, the parachute would open during the ascent.
+STAGING_OFF = {"ModuleDecouple", "ModuleJettison", "ModuleParachute"}
+STAGING_OFF_PARTS = ("HEATSHIELD_1M", "PARACHUTE_MK16")
 
 
 def craft_name(cfg_name: str) -> str:
@@ -71,7 +80,9 @@ def craft_name(cfg_name: str) -> str:
 
 
 def cfg_name(token: str) -> str:
-    return PAYLOAD_PART if token in PAYLOAD_CATALOG else KSP_PART_NAME[token]
+    if token in PAYLOAD_CATALOG:
+        return payload_build(PAYLOAD_CATALOG[token].m_wet).core
+    return KSP_PART_NAME[token]
 
 
 class KspInstall:
@@ -79,7 +90,7 @@ class KspInstall:
 
     def __init__(self, path: Path | str = DEFAULT_KSP) -> None:
         self.path = Path(path)
-        names = set(KSP_PART_NAME.values()) | {PAYLOAD_PART}
+        names = set(KSP_PART_NAME.values()) | set(PAYLOAD_CORES)
         self.parts = load_part_configs(self.path, names)
         missing = names - set(self.parts)
         if missing:
@@ -95,25 +106,58 @@ class KspInstall:
         x, y, z = floats(raw)[:3]
         return (x * scale, y * scale, z * scale)
 
-    def body(self, cname: str, *, empty: bool = False) -> list[str]:
+    def body(
+        self, cname: str, *, fill: float = 1.0, locked: bool = False, staging: bool = True
+    ) -> list[str]:
         block = self.templates.get(cname) or self.templates.get(TEMPLATE_FALLBACK.get(cname, ""))
-        return sanitize(block or [], empty=empty)
+        return sanitize(block or [], fill=fill, locked=locked, staging=staging)
 
 
-def sanitize(lines: list[str], *, empty: bool = False) -> list[str]:
-    """Neutralize per-craft settings in template module state and refill every resource
-    (or, with `empty`, drain it: the payload proxy must weigh exactly its catalog mass)."""
-    out = []
+def sanitize(
+    lines: list[str], *, fill: float = 1.0, locked: bool = False, staging: bool = True
+) -> list[str]:
+    """Neutralize per-craft settings in template module state and set every resource that has
+    mass to `fill` x maxAmount (massless ElectricCharge stays full); `locked` turns its flow off
+    (payload ballast the engines must not burn). Staging is on for every module, except that with
+    `staging=False` the STAGING_OFF modules stay out of the sequence."""
+    out: list[str] = []
+    path: list[str] = []  # enclosing node names
+    module = None
+    pending = ""  # a bare line before "{" names the node
     for line in lines:
         stripped = line.strip()
-        key = stripped.split("=", 1)[0].strip() if "=" in stripped else None
-        if key in SANITIZE:
-            line = line[: len(line) - len(line.lstrip())] + f"{key} = {SANITIZE[key]}"
+        indent = line[: len(line) - len(line.lstrip())]
+        if stripped == "{":
+            path.append(pending)
+            module = None
+        elif stripped == "}":
+            if path:
+                path.pop()
+            module = None
+        elif "=" in stripped:
+            key, _, val = (part.strip() for part in stripped.partition("="))
+            node = path[-1] if path else ""
+            if key == "name" and node == "MODULE":
+                module = val
+            if key in SANITIZE:
+                line = f"{indent}{key} = {SANITIZE[key]}"
+            elif key == "stagingEnabled":
+                line = f"{indent}stagingEnabled = {staging or module not in STAGING_OFF}"
+            elif key == "flowState" and node == "RESOURCE":
+                line = f"{indent}flowState = {not locked}"
+        elif stripped:
+            pending = stripped
         out.append(line)
     text = "\n".join(out)
-    text = re.sub(  # inside each RESOURCE node: amount := maxAmount (or 0)
+
+    def amount(m: re.Match[str]) -> str:
+        name = re.search(r"\bname = (\S+)", m.group(0))
+        frac = 1.0 if name and name.group(1) == "ElectricCharge" else fill
+        return f"{m.group(1)}{_f(frac * float(m.group(4)))}{m.group(3)}{m.group(4)}"
+
+    text = re.sub(  # inside each RESOURCE node: amount := fill x maxAmount
         r"(RESOURCE\s*\n\s*\{[^{}]*?\bamount = )([^\n]+)([^{}]*?\bmaxAmount = )([^\n]+)",
-        lambda m: f"{m.group(1)}{'0' if empty else m.group(4)}{m.group(3)}{m.group(4)}",
+        amount,
         text,
     )
     return text.splitlines()
@@ -133,6 +177,7 @@ class CraftPart:
     links: list[CraftPart] = field(default_factory=list)
     attn: list[str] = field(default_factory=list)
     sym: list[CraftPart] = field(default_factory=list)
+    ballast_t: float | None = None  # payload ballast tank: locked propellant, t
 
     @property
     def cname(self) -> str:
@@ -149,6 +194,14 @@ class CraftPart:
     @property
     def activatable(self) -> bool:
         return self.category in ("liquid_engine", "srb") or self.token == "DECOUPLER"
+
+    def body(self, ksp: KspInstall) -> list[str]:
+        if self.token in PAYLOAD_CATALOG:  # command part, no propellant: weighs its core mass
+            return ksp.body(self.cname, fill=0.0)
+        if self.ballast_t is not None:
+            frac = self.ballast_t / KSP_PARTS_CATALOG[self.token].fuel_mass
+            return ksp.body(self.cname, fill=frac, locked=True)
+        return ksp.body(self.cname, staging=self.token not in STAGING_OFF_PARTS)
 
 
 def _f(x: float) -> str:
@@ -179,21 +232,21 @@ def rocket_to_craft(
     ids = count(4_294_000_000 - seed * 100, -1)
     stack: list[CraftPart] = []  # top-down
     radial: list[tuple[int, str, int]] = []  # (stage_idx, token, count)
+    hosts: dict[int, CraftPart] = {}  # stage -> the part its fins / strap-on SRBs mount on
     for i, st in enumerate(stages):
         stage_idx = n - 1 - i
-        stage_stack = []
-        for spec, cnt in parse_stage_tokens(list(st["parts"])).items:
-            if spec.category == "aero_fin" or (spec.category == "srb" and cnt >= 2):
-                radial.append((stage_idx, spec.token, cnt))
-            elif cnt != 1:
-                raise ValueError(f"{spec.token} x{cnt}: only fins and SRB groups can be radial")
-            else:
-                stage_stack.append(CraftPart(spec.token, stage_idx, next(ids)))
-        # Nose cone and decoupler on top of the stage, wheel right under the payload.
-        stage_stack.sort(
-            key=lambda p: _STACK_ORDER.get(p.token, 2 if p.category == "payload" else 4)
-        )
-        stack.extend(stage_stack)
+        # Same placement as the simulator (simulator.parts.stage_layout); a payload becomes its
+        # command part plus ballast tanks (simulator.parts.payload_build).
+        layout = stage_layout(parse_stage_tokens(list(st["parts"])).items, top_stage=i == 0)
+        radial += [(stage_idx, tok, cnt) for tok, cnt in layout.radial]
+        for tok in layout.axial:
+            part = CraftPart(tok, stage_idx, next(ids))
+            stack.append(part)
+            if tok in PAYLOAD_CATALOG:
+                for tank, fuel in payload_build(PAYLOAD_CATALOG[tok].m_wet).ballast:
+                    stack.append(CraftPart(tank, stage_idx, next(ids), ballast_t=fuel))
+            elif stage_idx not in hosts and part.category in ("fuel_tank", "srb"):
+                hosts[stage_idx] = part
     for p in stack:
         cfg = cfg_name(p.token)
         top = ksp.node(cfg, "node_stack_top")
@@ -220,24 +273,22 @@ def rocket_to_craft(
         lower.attn.append(_attn(lower.top_node, upper, 1))
     parts = list(stack)
 
-    for stage_idx, tok, cnt in radial:  # fins / SRBs on the first tank of their stage
-        host = next(
-            (p for p in stack if p.stage_idx == stage_idx and p.category == "fuel_tank"), None
-        )
-        if host is None:
-            raise ValueError(f"No tank in the stage to mount {tok} x{cnt} on")
+    for stage_idx, tok, cnt in radial:  # fins / SRBs on the first tank (or SRB) of their stage
+        host = hosts[stage_idx]
+        attach = ksp.node(cfg_name(host.token), "node_attach")
+        host_r = math.hypot(attach[0], attach[2])  # surface radius: 0.625 m, Jumbo-64 1.25 m
         srbs_here = any(s == stage_idx and get_part_spec(t).category == "srb" for s, t, _ in radial)
         bottom_y = host.pos[1] + host.bottom_node[1]
         group = []
         for k in range(cnt):
             if tok == "FINS_BASIC":
                 phi = 180.0 + 360.0 * k / cnt + (45.0 if srbs_here else 0.0)
-                r, y, yaw = FIN_RADIUS_M, bottom_y + FIN_ABOVE_BOTTOM_M, 180.0 - phi
-            else:  # SRB: its side node sits 0.625 m off its axis; base level with the tank's
+                r, y, yaw = host_r - FIN_INSET_M, bottom_y + FIN_ABOVE_BOTTOM_M, 180.0 - phi
+            else:  # SRB: its side node sits 0.625 m off its axis; base level with the host's
                 phi = 360.0 * k / cnt
                 side = abs(ksp.node(cfg_name(tok), "node_attach")[2])
                 base = -ksp.node(cfg_name(tok), "node_stack_bottom")[1]
-                r, y, yaw = 0.625 + side, bottom_y + base + 0.05, 90.0 - phi
+                r, y, yaw = host_r + side, bottom_y + base + 0.05, 90.0 - phi
             pos = [r * math.cos(math.radians(phi)), y, r * math.sin(math.radians(phi))]
             group.append(CraftPart(tok, stage_idx, next(ids), pos, _yaw(yaw), host, True))
         for p in group:
@@ -302,8 +353,7 @@ def rocket_to_craft(
         if p.radial:
             lines.append(f"\tsrfN = srfAttach,{p.parent.ref}")
         lines += p.attn
-        # The payload proxy (a command pod) flies empty: its mass must equal the payload token's.
-        lines += ksp.body(p.cname, empty=p.token in PAYLOAD_CATALOG)
+        lines += p.body(ksp)
         lines.append("}")
     return "\n".join(lines) + "\n"
 

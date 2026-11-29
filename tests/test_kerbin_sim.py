@@ -399,15 +399,36 @@ def test_finless_rocket_survives_a_gentle_low_q_turn() -> None:
 
 
 # ------------------------------------------------------------ sabotaged designs (ERR_*)
-def test_missing_fins_flip_during_pitch_kick() -> None:
+FINLESS_SRB = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "SRB_HAMMER", "SYM_X2"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="docs/09 section 6.4: KSP flies KSPSIM_SRB_NOFINS to orbit (AoA 10.5 deg at 32.5 kPa, "
+    "autopilot error 0.6 deg); the sim's body-lift trim rule, fitted on KSPSIM_REF, still flips it",
+)
+def test_finless_rocket_with_srbs_holds_its_kick_like_in_ksp() -> None:
+    res = simulate_mission(MISSION, rocket(FINLESS_SRB), PLAN)
+    assert res.error_code != "ERR_AERO_FLIP"
+
+
+def test_finless_rocket_holds_a_gentle_kick_on_its_gimbal() -> None:
+    # KSPSIM_NOFINS reaches orbit in KSP: at ~10 kPa the gimbal balances the body lift.
     res = simulate_mission(MISSION, rocket(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL"]), PLAN)
-    assert res.error_code == "ERR_AERO_FLIP"
-    assert res.status == "FAILED" and not res.reached_space
+    assert res.success, res.error_detail
 
 
-@pytest.mark.parametrize("fins", [["FINS_BASIC"], ["FINS_BASIC", "SYM_X2"]])
-def test_asymmetric_fins_cause_roll_spin(fins: list[str]) -> None:
-    res = simulate_mission(MISSION, rocket(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", *fins]), PLAN)
+def test_fin_pair_cancels_its_roll_torque() -> None:
+    # KSPSIM_FINS2 reaches orbit in KSP: two fins 180 deg apart roll in opposite senses.
+    fins = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X2"]
+    res = simulate_mission(MISSION, rocket(fins), plan(initial_pitch_deg=22))
+    assert res.error_code != "ERR_ROLL_SPIN"
+
+
+def test_lone_fin_spins_the_rocket_on_a_hard_kick() -> None:
+    lone = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC"]
+    assert simulate_mission(MISSION, rocket(lone), PLAN).success  # the pod's wheel holds it
+    res = simulate_mission(MISSION, rocket(lone), plan(initial_pitch_deg=22))
     assert res.error_code == "ERR_ROLL_SPIN"
 
 
@@ -418,16 +439,10 @@ def test_three_symmetric_fins_are_enough() -> None:
     assert res.success, res.error_detail
 
 
-def test_reaction_wheel_damps_roll_from_asymmetric_fins() -> None:
-    res = simulate_mission(
-        MISSION,
-        rocket(
-            ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X2", "REACTION_WHEEL"]
-        ),
-        PLAN,
-    )
-    assert res.error_code != "ERR_ROLL_SPIN"  # two fins still give no pitch stability -> flip
-    assert res.error_code == "ERR_AERO_FLIP"
+def test_reaction_wheel_holds_the_roll_of_a_lone_fin() -> None:
+    lone = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "REACTION_WHEEL", "FINS_BASIC"]
+    res = simulate_mission(MISSION, rocket(lone), plan(initial_pitch_deg=22))
+    assert res.error_code != "ERR_ROLL_SPIN"
 
 
 def test_peak_g_is_measured_but_never_ends_a_flight() -> None:
@@ -610,7 +625,7 @@ def test_every_emitted_code_is_known() -> None:
     assert set(ERROR_CODES) <= set(SIM_ERROR_CODES)
     assert not set(SIM_EXTRA_ERROR_CODES) & set(ERROR_CODES)
     cases = [
-        (MISSION, rocket(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL"]), PLAN),
+        (MISSION, rocket(FINLESS_SRB), PLAN),
         (MISSION, rocket(), plan(milestone_burns=[])),
         (mission(inc_deg=45.0), rocket(), plan(launch_azimuth_deg=90)),
     ]
@@ -619,3 +634,28 @@ def test_every_emitted_code_is_known() -> None:
         assert res.error_code in SIM_ERROR_CODES
         assert set(res.violations) <= set(SIM_ERROR_CODES)
         assert res.telemetry == []
+
+
+def test_payload_build_matches_every_payload_token() -> None:
+    """Each payload token is buildable in the game at exactly its mass: Mk1 pod (or RC-001S probe
+    under 0.8 t) plus partly filled, flow-locked 1.25 m tanks."""
+    from simulator.parts import KSP_PARTS_CATALOG, PAYLOAD_CATALOG, payload_build
+
+    for token, spec in PAYLOAD_CATALOG.items():
+        b = payload_build(spec.m_wet)
+        assert b.core == ("mk1pod_v2" if spec.m_wet >= 0.8 else "probeStackSmall"), token
+        mass = b.core_mass_t + sum(KSP_PARTS_CATALOG[t].m_dry + f for t, f in b.ballast)
+        assert abs(mass - spec.m_wet) < 1e-9, token
+        for t, fuel in b.ballast:
+            assert 0.0 <= fuel <= KSP_PARTS_CATALOG[t].fuel_mass + 1e-9, token
+
+
+def test_designs_the_game_cannot_build_are_invalid() -> None:
+    for stage1 in (
+        ["DECOUPLER", "TANK_FLT800", "SYM_X2", "ENG_SWIVEL"],  # side-by-side tanks
+        ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "SRB_HAMMER"],  # lone off-axis SRB
+        ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "NOSECONE_AERO"],  # cone inside the stack
+        ["DECOUPLER", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"],  # fins with nothing to hold them
+    ):
+        result = simulate_mission(MISSION, rocket(stage1=stage1), PLAN)
+        assert result.error_code == "ERR_INVALID_DESIGN", stage1

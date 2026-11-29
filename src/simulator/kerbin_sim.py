@@ -17,13 +17,16 @@ Flight model
   - `max_q_throttle_pct` above MAX_Q_ZONE_PA, MECO on target apoapsis, re-light if drag eats it;
   - analytic Kepler coast to apoapsis ("Time Warp"), then a circularization node centred on
     apoapsis, flown closed-loop (KSP GetBurnVector), plus a small touch-up trim if needed.
-* 3D stability: rate-limited attitude, angle of attack vs gimbal / reaction-wheel authority
-  (ERR_AERO_FLIP), asymmetric-fin roll disturbance (ERR_ROLL_SPIN), missing control authority
+* 3D stability: rate-limited attitude; the control side force a held angle of attack needs
+  (measured in KSP) vs gimbal / reaction-wheel authority: symmetric fins (x3+) on the bottom
+  stage weathervane, a finless stack tumbles past its control (ERR_AERO_FLIP); a lone fin's roll
+  torque vs the wheels (ERR_ROLL_SPIN); a pitch kick without gimbal or REACTION_WHEEL
   (ERR_NO_CONTROL). Peak G (proper acceleration, like KSP's G-meter) is measured and reported
-  but never ends a flight: KSP has no G-limit. A finless stack survives only
-  turns that keep q*AoA small; symmetric fins (x3+) on the bottom stage make it weathervane.
-* Known simplifications: no part geometry (CoM/CoP) or roll (fins act as their roll average),
-  attitude is kinematic (slew-rate limited, no torques), no heating, single ORBIT milestone.
+  but never ends a flight: KSP has no G-limit.
+* Known simplifications: no part geometry along the axis (CoM/CoP), so stability uses gimbal
+  trim coefficients measured on KSPSIM_REF; attitude is kinematic (slew-rate limited, no
+  torques); no heating; single ORBIT milestone. Why, and the open questions:
+  docs/09_SIMULATOR_DESIGN_DECISIONS.md.
 
 Entry point: `simulate_mission(mission, rocket, flight_plan) -> SimResult`.
 """
@@ -410,6 +413,13 @@ class _Flight:
             + SIM_PARAMS["GIMBAL_TRIM_BODY"] * body_k * blm
         )
 
+    def _body_trim_kn(self, aoa: float, q: float, mach: float) -> float:
+        """Control side force needed to hold a stack without a stable fin set at `aoa`: the body
+        lift's share of _gimbal_trim (fins are left out, they may sit edge-on to the flow), kN."""
+        body_area, _ = self.veh.lift_geometry()
+        body_k, _, _ = lift_coefficients(aoa, body_area, 0)
+        return q * abs(SIM_PARAMS["GIMBAL_TRIM_BODY"]) * body_k * lift_mach_factors(mach)[0]
+
     def _limit_aoa_to_control(
         self, vs: Vec3, speed: float, q: float, sound: float, p_atm: float, u: float
     ) -> None:
@@ -503,7 +513,6 @@ class _Flight:
         # --- aerodynamic stability: overturning moment vs control authority
         aoa = angle_between_deg(self.att, vs) if speed > 1.0 else 0.0
         if alt < ATM_HEIGHT and q > _FLIP_MIN_Q_PA and aoa > 0.0:
-            sin_a = math.sin(math.radians(aoa))
             if stable:
                 # Fins restore the nose as long as they still lift (stock Default.lift peaks at
                 # sin a = 0.5); the AoA a controller can hold is already capped by
@@ -515,34 +524,37 @@ class _Flight:
                         "restoring range, the stack tumbles",
                     )
             else:
-                overturn = (
-                    q
-                    * veh.frontal_area_m2()
-                    * SIM_PARAMS["CN_ALPHA_PER_RAD"]
-                    * sin_a
-                    / 1000.0
-                    * SIM_PARAMS["AERO_LEVER_RATIO"]
-                )
+                # No fin set turns the nose back into the airflow (fins in fewer than three
+                # directions may not face it), so the controller must hold the whole moment of
+                # the body lift, which acts ahead of the CoM: |GIMBAL_TRIM_BODY| x body lift of
+                # side force, as measured in KSP (_gimbal_trim). Past its capacity the stack
+                # diverges and tumbles. KSPSIM_NOFINS / KSPSIM_FINS2 hold their 14-deg kick at
+                # ~10 kPa on the Swivel's gimbal in the game and reach orbit.
+                need = self._body_trim_kn(aoa, q, speed / sound)
                 control = veh.control_side_force_kN(p_atm, throttle)
-                if overturn > control:
+                if need > control:
                     raise _Abort(
                         "ERR_AERO_FLIP",
-                        f"No stabilizing fins: AoA {aoa:.1f} deg at Q={q / 1000:.1f} kPa, "
-                        "overturning "
-                        f"{overturn:.1f} kN > control {control:.1f} kN",
+                        f"No stabilizing fins: AoA {aoa:.1f} deg at Q={q / 1000:.1f} kPa needs "
+                        f"{need:.1f} kN of control side force, the rocket has {control:.1f} kN",
                     )
 
-        # --- roll: asymmetric fins vs reaction wheels / differential gimbal
-        asym = veh.asymmetric_fin_count()
-        disturb = SIM_PARAMS["ROLL_DISTURB_DPS2_PER_KPA_FIN"] * (q / 1000.0) * asym if asym else 0.0
+        # --- roll: a lone fin's lift at its radius vs the wheels / differential gimbal
+        unpaired = veh.unpaired_fin_count()
+        disturb = 0.0
+        if unpaired and q > 0.0 and aoa > 0.0 and speed > 0.0:
+            _, one_fin_k, _ = lift_coefficients(aoa, 0.0, 2)  # one fin facing the flow
+            lever = veh.core_radius_m() + SIM_PARAMS["FIN_COL_OUT_M"]
+            torque_nm = unpaired * q * one_fin_k * lift_mach_factors(speed / sound)[1] * lever
+            disturb = math.degrees(1000.0 * torque_nm / max(veh.roll_inertia_kgm2(), 1e-9))
         if disturb > 0.0 or self.roll_rate > 0.0:
             net = disturb - veh.roll_authority_dps2(p_atm, throttle)
             self.roll_rate = max(0.0, self.roll_rate + net * h)
             if self.roll_rate > SIM_PARAMS["ROLL_SPIN_LIMIT_DPS"]:
                 raise _Abort(
                     "ERR_ROLL_SPIN",
-                    f"Roll rate {self.roll_rate:.0f} deg/s from {asym} asymmetric fin(s) at "
-                    f"Q={q / 1000:.1f} kPa without roll authority",
+                    f"Roll rate {self.roll_rate:.0f} deg/s from {unpaired} unpaired fin(s) at "
+                    f"Q={q / 1000:.1f} kPa: the wheels cannot hold the roll",
                 )
 
         # --- forces and the G-meter (proper acceleration = non-gravitational force / mass)

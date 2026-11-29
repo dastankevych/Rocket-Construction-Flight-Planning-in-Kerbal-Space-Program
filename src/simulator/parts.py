@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from simulator.constants import (
     KERBIN_CONSTANTS,
     PASSPORT_SCALES,
+    SIM_PARAMS,
     SYMMETRY_TOKENS,
 )
 
@@ -225,7 +226,7 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         token="SRB_HAMMER",
         display_name='RT-10 "Hammer"',
         category="srb",
-        m_wet=3.56,
+        m_wet=3.5625,
         m_dry=0.75,
         thrust_asl=197.9,
         thrust_vac=227.0,
@@ -467,16 +468,66 @@ KSP_DRAG_CUBES_SHROUDED: dict[str, DragCube] = {
     ),
 }
 
-# Payloads are generic mass tokens with no shape: model them as a Mk1 Command Pod (conical top),
-# the classic 1.25 m crewed payload. Its side area scales with payload mass (min 1x the pod).
-PAYLOAD_PROXY_PART = "mk1pod_v2"
-PAYLOAD_PROXY_MASS_T = 0.8
-PAYLOAD_PROXY_LENGTH_M = 1.0474
+# Mk1 Command Pod (mk1pod_v2, conical top), the command part of payloads >= 0.8 t (see
+# payload_build below).
 PAYLOAD_DRAG_CUBE = DragCube(
-    top=(1.213, 0.4635),
-    bottom=(1.213, 0.9675),
-    sides=((1.058, 0.7167), (1.058, 0.7167), (1.063, 0.7148), (1.063, 0.7148)),
+    top=(1.213, 0.4632),
+    bottom=(1.213, 0.9674),
+    sides=((1.058, 0.7166), (1.058, 0.7185), (1.063, 0.7145), (1.063, 0.7064)),
 )
+
+
+# What a payload token is in the game (demo.craft_export builds exactly this, the simulator flies
+# it): a command part plus flow-locked "ballast" tanks below it holding the rest of the mass.
+# >= 0.8 t: Mk1 Command Pod (crewed, 0.8 t, 5 kN*m wheel); lighter: RC-001S Remote Guidance Unit
+# (1.25 m probe core, 0.1 t, 0.5 kN*m wheel). Ballast is LF/Ox the engines cannot draw
+# (flowState = False), so it stays put like real payload mass.
+@dataclass(frozen=True)
+class PayloadBuild:
+    core: str  # KSP part name of the command part
+    core_mass_t: float
+    torque_knm: float  # built-in reaction wheel, each axis
+    ballast: tuple[tuple[str, float], ...]  # top-down (tank token, locked propellant t)
+
+
+PAYLOAD_CORES: dict[str, tuple[float, float]] = {  # part name -> (mass t, wheel torque kN*m)
+    "mk1pod_v2": (0.8, SIM_PARAMS["COMMAND_POD_TORQUE_KNM"]),
+    "probeStackSmall": (0.1, 0.5),
+}
+PAYLOAD_CORE_CUBES: dict[str, DragCube] = {
+    "mk1pod_v2": PAYLOAD_DRAG_CUBE,
+    "probeStackSmall": DragCube(
+        top=(1.398, 0.9704),
+        bottom=(1.398, 0.9739),
+        sides=((0.2933, 0.7014), (0.2933, 0.7014), (0.2852, 0.6618), (0.2852, 0.6626)),
+    ),
+}
+BALLAST_TANKS: tuple[str, ...] = ("TANK_FLT100", "TANK_FLT200", "TANK_FLT400", "TANK_FLT800")
+
+
+def payload_build(mass_t: float) -> PayloadBuild:
+    """The game-side build of a payload of `mass_t` tonnes (see PayloadBuild)."""
+    core = "mk1pod_v2" if mass_t >= PAYLOAD_CORES["mk1pod_v2"][0] - 1e-9 else "probeStackSmall"
+    core_mass, torque = PAYLOAD_CORES[core]
+    rest = round(mass_t - core_mass, 6)
+    if rest < -1e-9:
+        raise ValueError(f"Payload {mass_t} t is lighter than its {core} ({core_mass} t)")
+    tanks = [KSP_PARTS_CATALOG[t] for t in BALLAST_TANKS]
+    biggest, smallest = tanks[-1], tanks[0]
+    ballast: list[tuple[str, float]] = []
+    if rest > 1e-9:
+        n_full = int(rest // biggest.m_wet)
+        tail = round(rest - n_full * biggest.m_wet, 6)
+        if 1e-9 < tail < smallest.m_dry and n_full:  # too little for a tank: refill the last one
+            n_full, tail = n_full - 1, round(tail + biggest.m_wet, 6)
+        ballast += [(biggest.token, biggest.fuel_mass)] * n_full
+        if tail > 1e-9:
+            tank = next((t for t in tanks if t.m_dry <= tail <= t.m_wet + 1e-9), None)
+            if tank is None:
+                raise ValueError(f"Payload {mass_t} t: {tail} t of ballast fits no tank")
+            ballast.append((tank.token, round(tail - tank.m_dry, 6)))
+    return PayloadBuild(core, core_mass, torque, tuple(ballast))
+
 
 # Stack length between the top and bottom attach nodes (x rescaleFactor), m. Parts without a
 # stack node pair use their model height (nose cone, parachute) or none (radial fin).
@@ -662,3 +713,56 @@ def parse_stage_tokens(tokens: list[str]) -> ParsedStageSummary:
         max_gimbal_deg=max_gimbal_deg,
         has_throttleable_engine=has_throttleable_engine,
     )
+
+
+# ---------------------------------------------------------------------------------------------
+# How a stage is assembled in the game. Shared by the simulator (vehicle.Vehicle) and the .craft
+# exporter (demo.craft_export), so every design the simulator flies is one the game can build,
+# part for part in the same place. Stack order, top-down: parts without a top attach node (they
+# must top the rocket), the decoupler, the payload, the reaction wheel right under it, then the
+# remaining stack parts in the order listed.
+TOP_ONLY_PARTS: tuple[str, ...] = ("PARACHUTE_MK16", "NOSECONE_AERO")
+_STACK_RANK = {"PARACHUTE_MK16": 0, "NOSECONE_AERO": 0, "DECOUPLER": 1, "REACTION_WHEEL": 3}
+
+
+@dataclass(frozen=True)
+class StageLayout:
+    axial: tuple[str, ...]  # stack parts, top-down
+    radial: tuple[tuple[str, int], ...]  # surface-mounted groups: (token, count)
+
+
+def stage_layout(items: tuple[tuple[PartSpec, int], ...], *, top_stage: bool) -> StageLayout:
+    """Place a parsed stage's parts (ParsedStageSummary.items); ValueError if KSP can't build it.
+
+    Fins (any count) and mirrored SRBs (SYM_X2+) are surface-attached to the stage's first fuel
+    tank (or its stack SRB); everything else stacks node to node, one of each.
+    """
+    has_liquid_core = any(s.category in ("fuel_tank", "liquid_engine") for s, _ in items)
+    axial: list[str] = []
+    radial: list[tuple[str, int]] = []
+    for spec, count in items:
+        if spec.category == "aero_fin" or (spec.category == "srb" and count >= 2):
+            radial.append((spec.token, count))
+        elif count != 1:
+            raise ValueError(
+                f"{spec.token} x{count}: only fins and SRBs can be mirrored around the stack"
+            )
+        elif spec.category == "srb" and has_liquid_core:
+            raise ValueError(
+                f"a single {spec.token} beside a liquid core would thrust off-axis: mirror it "
+                "(SYM_X2+) or give it a stage of its own"
+            )
+        else:
+            axial.append(spec.token)
+    if sum(1 for t, _ in radial if KSP_PARTS_CATALOG[t].category == "srb") > 1:
+        raise ValueError("one group of strap-on SRBs per stage (two groups would overlap)")
+    if radial and not any(get_part_spec(t).category in ("fuel_tank", "srb") for t in axial):
+        names = ", ".join(t for t, _ in radial)
+        raise ValueError(f"{names} need a fuel tank or SRB in the stack to mount on")
+    tops = [t for t in axial if t in TOP_ONLY_PARTS]
+    if tops and not top_stage:
+        raise ValueError(f"{tops[0]} has no top attach node: it can only top the upper stage")
+    if len(tops) > 1:
+        raise ValueError(f"{' and '.join(tops)} both need the top of the rocket")
+    axial.sort(key=lambda t: _STACK_RANK.get(t, 2 if t in PAYLOAD_CATALOG else 4))
+    return StageLayout(tuple(axial), tuple(radial))

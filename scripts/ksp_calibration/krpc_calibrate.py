@@ -39,7 +39,7 @@ from simulator.vehicle import Vehicle
 
 CRAFT = "KSPSIM_REF"
 # The sim-side twin of KSPSIM_REF: a payload token stands in for the Mk1 pod (0.8 t); drag uses
-# the pod's real cube (simulator.parts.PAYLOAD_DRAG_CUBE), so the aero comparison is like for like.
+# the pod's real cube (simulator.parts.payload_build), so the aero comparison is like for like.
 REFERENCE_ROCKET = {
     "stages_top_down": [
         {"parts": ["PAYLOAD_0.8T", "TANK_FLT400", "ENG_TERRIER"]},
@@ -93,11 +93,12 @@ def ksp_sound_speed(temperature: float) -> float:
     )
 
 
-def sim_drag_newton(
+def sim_drag_lift_newton(
     vehicle: Vehicle, rho: float, speed: float, mach: float, aoa_deg: float
-) -> float:
-    """kerbin_sim drag force (N) for this vehicle at a given density, airspeed, Mach and AoA:
-    drag cubes plus the fins' lifting-surface drag (normal-force and profile parts)."""
+) -> tuple[float, float]:
+    """kerbin_sim (drag, lift) in N for this vehicle at a given density, airspeed, Mach and AoA:
+    drag cubes, body lift and the fins' lifting-surface forces. Lift is positive toward the
+    nose, as in cmd_lift."""
     from simulator.aero import lift_coefficients
     from simulator.kerbin_sim import _aero_kn
 
@@ -112,7 +113,16 @@ def sim_drag_newton(
         None,
     )
     f = _aero_kn(math.sin(a) * speed, 0.0, math.cos(a) * speed, speed, rho, speed / mach, weights)
-    return -(f[0] * math.sin(a) + f[2] * math.cos(a)) * 1000.0
+    drag = -(f[0] * math.sin(a) + f[2] * math.cos(a)) * 1000.0
+    lift = (-f[0] * math.cos(a) + f[2] * math.sin(a)) * 1000.0
+    return drag, lift
+
+
+def sim_drag_newton(
+    vehicle: Vehicle, rho: float, speed: float, mach: float, aoa_deg: float
+) -> float:
+    """kerbin_sim drag force (N); see sim_drag_lift_newton."""
+    return sim_drag_lift_newton(vehicle, rho, speed, mach, aoa_deg)[0]
 
 
 def ratio_summary(rows: list[dict], key: str) -> dict:
@@ -136,17 +146,29 @@ def active_vessel(sc, launch: bool, timeout_s: float = 120.0, craft: str = CRAFT
         from game_vs_sim import pick_pilot, recover_pad_vessel
 
         recover_pad_vessel(sc, old)
-        sc.launch_vessel("VAB", craft, "LaunchPad", crew=[pick_pilot(sc)], recover=True)
+        try:
+            sc.launch_vessel("VAB", craft, "LaunchPad", crew=[pick_pilot(sc)], recover=True)
+        except Exception as exc:
+            if "seats" not in str(exc):
+                raise
+            # A probe-core payload (simulator.parts.payload_build) has no seat; the core itself
+            # is the control source, so KSP's pre-flight check passes uncrewed.
+            sc.launch_vessel("VAB", craft, "LaunchPad", crew=[], recover=True)
         deadline = time.monotonic() + timeout_s
+        on_pad = (sc.VesselSituation.pre_launch, sc.VesselSituation.landed)
+        last_note = 0.0
         while time.monotonic() < deadline:  # the flight scene can take a while to load
             try:
                 vessel = sc.active_vessel
                 fresh = (
                     vessel is not None
                     and vessel != old
-                    and vessel.name == craft
-                    and vessel.situation == sc.VesselSituation.pre_launch
+                    and vessel.name.startswith(craft)
+                    and vessel.situation in on_pad
                 )
+                if not fresh and vessel is not None and time.monotonic() - last_note > 15.0:
+                    last_note = time.monotonic()
+                    print(f"    waiting: active vessel {vessel.name!r}, {vessel.situation}")
             except Exception as exc:  # noqa: BLE001 - kRPC raises while the scene is loading
                 print(f"waiting for the flight scene ({type(exc).__name__})")
                 fresh = False
@@ -365,6 +387,93 @@ def v_add3(a, b):
     return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
 
 
+# ------------------------------------------------------------------------------- zoo
+def cmd_zoo(args: argparse.Namespace) -> None:
+    """Put each part-zoo craft (test_fleet.ZOO) on the pad and check it against the simulator:
+    total mass, part count, which parts sit in the staging sequence, and KSP's own aerodynamic
+    force (simulate_aerodynamic_force_at) vs the simulator's drag and lift."""
+    from demo.craft_export import KspInstall, rocket_to_craft
+
+    zoo = {k: v for k, v in _fleet().items() if k.startswith("KSPZOO_")}
+    conn = connect()
+    sc = conn.space_center
+    kerbin = sc.bodies["Kerbin"]
+    ref = kerbin.reference_frame
+    ksp = KspInstall()
+    out = {}
+    for craft in args.only or list(zoo):
+        _desc, rocket, *_ = zoo[craft]
+        model = Vehicle.from_rocket_json(rocket)
+        n_craft = rocket_to_craft(rocket, craft, ksp).count("\nPART\n")
+        vessel = active_vessel(sc, launch=True, craft=craft)
+        parts = vessel.parts.all
+        staged = sorted({(p.name, p.stage) for p in parts if p.stage >= 0})
+        unstaged = sorted({p.name for p in parts if p.stage < 0})
+        row = {
+            "game_mass_t": vessel.mass / 1000.0,
+            "sim_mass_t": model.mass_t,
+            "game_parts": len(parts),
+            "craft_parts": n_craft,
+            "activated_in_staging": staged,
+            "never_staged": unstaged,
+            "part_masses": [(p.name, p.mass / 1000.0, p.dry_mass / 1000.0) for p in parts],
+            "aero": [],
+        }
+        flight = vessel.flight(ref)
+        simulate = require(flight, "simulate_aerodynamic_force_at")
+        up = v_unit(vessel.position(ref))
+        nose = v_unit(vessel.direction(ref))
+        rotation = vessel.rotation(ref)
+        side = v_unit(v_cross(nose, (0.0, 1.0, 0.0) if abs(nose[1]) < 0.9 else (1.0, 0.0, 0.0)))
+        for h in args.altitudes:
+            pos = v_scale(up, R_KERBIN + h)
+            rho = kerbin.atmospheric_density_at_position(pos, ref)
+            sound = ksp_sound_speed(kerbin.temperature_at(pos, ref))
+            for mach in args.machs:
+                speed = mach * sound
+                for aoa in args.aoas:
+                    a = math.radians(aoa)
+                    vdir = v_unit(
+                        tuple(
+                            math.cos(a) * n + math.sin(a) * w
+                            for n, w in zip(nose, side, strict=True)
+                        )
+                    )
+                    force = simulate(kerbin, pos, v_scale(vdir, speed), rotation)
+                    drag = -v_dot(force, vdir)
+                    perp = v_sub(nose, v_scale(vdir, v_dot(nose, vdir)))
+                    lift = v_dot(force, v_unit(perp)) if v_norm(perp) > 1e-9 else 0.0
+                    sim_drag, sim_lift = sim_drag_lift_newton(model, rho, speed, mach, aoa)
+                    row["aero"].append(
+                        {
+                            "alt_m": h,
+                            "mach": mach,
+                            "aoa_deg": aoa,
+                            "game_drag_n": drag,
+                            "sim_drag_n": sim_drag,
+                            "game_lift_n": lift,
+                            "sim_lift_n": sim_lift,
+                        }
+                    )
+        out[craft] = row
+        print(
+            f"\n{craft}: mass game {row['game_mass_t']:.4f} t / sim {row['sim_mass_t']:.4f} t, "
+            f"parts game {row['game_parts']} / craft {n_craft}"
+        )
+        print(f"    staged: {staged}")
+        print(f"    never staged: {unstaged}")
+        for r in row["aero"]:
+            dr = r["game_drag_n"] / r["sim_drag_n"] if r["sim_drag_n"] else float("nan")
+            big = abs(r["sim_lift_n"]) > 1.0
+            lr = r["game_lift_n"] / r["sim_lift_n"] if big else float("nan")
+            print(
+                f"    {r['alt_m'] / 1000:4.0f} km M{r['mach']:4.2f} AoA {r['aoa_deg']:4.1f}: "
+                f"drag {r['game_drag_n']:9.0f} / {r['sim_drag_n']:9.0f} N ({dr:5.3f})  "
+                f"lift {r['game_lift_n']:9.0f} / {r['sim_lift_n']:9.0f} N ({lr:5.3f})"
+            )
+    print("saved", save("zoo", {"crafts": out}))
+
+
 # ---------------------------------------------------------------------------- climate
 KSC_LON_DEG = -74.55767  # launchpad
 
@@ -540,11 +649,17 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
                 events.append((elapsed, f"STAGE press {presses}"))
 
             # --- failure detectors
-            aoa = flight.angle_of_attack
+            # Angle between the nose and the airspeed vector, both in Kerbin's rotating frame
+            # (Flight.angle_of_attack reads ~0 in this frame even during the pitch kick).
+            axis = v_unit(vessel.direction(ref))
+            aoa = (
+                math.degrees(math.acos(max(-1.0, min(1.0, v_dot(axis, vel) / speed))))
+                if speed > 1.0
+                else 0.0
+            )
             g_now = g_flight.g_force
             if lifted:
                 max_g_seen = max(max_g_seen, g_now)
-            axis = v_unit(vessel.direction(ref))
             roll_rate = math.degrees(v_dot(vessel.angular_velocity(ref), axis))
             n_now = len(vessel.parts.all)
             if not lifted and elapsed > 20.0:
@@ -579,6 +694,7 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
                     "q_pa": q,
                     "rho": rho,
                     "aoa_deg": aoa,
+                    "ap_error_deg": ap.error,
                     "roll_dps": roll_rate,
                     "g_force": g_now,
                     "throttle": throttle,
@@ -667,9 +783,9 @@ def circularize(sc, vessel, body, target_alt: float, events: list, t0: float) ->
 
 def _fleet() -> dict:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from test_fleet import FLEET
+    from test_fleet import FLEET, ZOO
 
-    return FLEET
+    return {**FLEET, **ZOO}
 
 
 def cmd_fly(args: argparse.Namespace) -> None:
@@ -683,10 +799,11 @@ def cmd_fly(args: argparse.Namespace) -> None:
 def cmd_fleet(args: argparse.Namespace) -> None:
     conn = connect()
     fleet = _fleet()
-    names = args.only or list(fleet)
+    names = args.only or [n for n in fleet if n.startswith("KSPSIM_")]
     preds_path = REPO / "artifacts" / "ksp_craft" / "predictions.json"
     preds = json.loads(preds_path.read_text(encoding="utf-8")) if preds_path.exists() else {}
     results = []
+    path = save("fleet", {"results": results})  # rewritten after every flight
     for name in names:
         desc, rocket, plan, mission, expected = fleet[name]
         print(f"\n=== {name}: {desc}")
@@ -695,6 +812,7 @@ def cmd_fleet(args: argparse.Namespace) -> None:
         result["sim_verdict"] = sim
         result["match"] = result["verdict"] == sim
         results.append(result)
+        path.write_text(json.dumps({"results": results}, indent=1), encoding="utf-8")
         print(
             f"    game: {result['verdict']} ({result['detail']})  sim: {sim}  "
             f"{'MATCH' if result['match'] else 'MISMATCH'}  maxG={result['max_g']:.2f}"
@@ -707,7 +825,7 @@ def cmd_fleet(args: argparse.Namespace) -> None:
             f"{r['max_q_pa'] / 1000:9.1f}  {dr if dr is None else round(dr, 3)}"
         )
     print(f"\n{sum(r['match'] for r in results)}/{len(results)} verdicts match the simulator")
-    print("saved", save("fleet", {"results": results}))
+    print("saved", path)
 
 
 def main() -> None:
@@ -767,8 +885,15 @@ def main() -> None:
     c.add_argument("--craft", default="KSPSIM_REF")
     c.add_argument("--period", type=float, default=0.1, help="real seconds between samples")
     c.set_defaults(func=cmd_fly)
+    z = sub.add_parser("zoo", help="part-zoo crafts on the pad: mass, staging, aero vs the sim")
+    z.add_argument("--only", nargs="+", help="subset of KSPZOO_* craft names")
+    z.add_argument("--altitudes", type=float, nargs="+", default=[2_000, 15_000])
+    z.add_argument("--machs", type=float, nargs="+", default=[0.5, 1.2, 3.0])
+    z.add_argument("--aoas", type=float, nargs="+", default=[0.0, 5.0, 10.0])
+    z.set_defaults(func=cmd_zoo)
+
     d = sub.add_parser("fleet", help="fly every test craft and compare with the simulator")
-    d.add_argument("--only", nargs="+", help="subset of craft names")
+    d.add_argument("--only", nargs="+", help="subset of craft names (KSPZOO_* too)")
     d.add_argument("--period", type=float, default=0.1, help="real seconds between samples")
     d.set_defaults(func=cmd_fleet)
     args = ap.parse_args()

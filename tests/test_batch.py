@@ -66,7 +66,7 @@ def test_reward_tiers_are_ordered_and_invalid_output_is_strictly_worst() -> None
     assert mismatch["status"] == "ORBIT_MISMATCH"
     assert 1.0 <= mismatch["reward"] <= 2.0
 
-    flip = reward(r=rocket(booster=BOOSTER[:3]))
+    flip = reward(r=rocket(booster=[*BOOSTER[:3], "SRB_HAMMER", "SYM_X2"]))  # no fins, 33 kPa
     assert flip["verdict"] == "ERR_AERO_FLIP"
     assert -1.0 <= flip["reward"] <= 1.0
 

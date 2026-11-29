@@ -50,8 +50,9 @@ def plan(**overrides: object) -> dict:
     return p
 
 
-def mission(**constraints: float) -> dict:
+def mission(payload_t: float = 0.8, **constraints: float) -> dict:
     m = copy.deepcopy(MISSION)
+    m["payload"]["mass_t"] = payload_t
     m["constraints"].update(constraints)
     return m
 
@@ -60,16 +61,52 @@ def mission(**constraints: float) -> dict:
 FLEET: dict[str, tuple[str, dict, dict, dict, str | None]] = {
     "KSPSIM_REF": ("reference: reaches an 80 km orbit", rocket(), plan(), mission(), None),
     "KSPSIM_NOFINS": (
-        "no fins: tumbles when the 14 deg kick builds angle of attack at ~10 kPa",
+        (
+            "no fins: at ~10 kPa the Swivel's gimbal still holds the 14 deg kick against the "
+            "body lift, so it reaches orbit (as in KSP)"
+        ),
         rocket(booster=["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL"]),
         plan(),
         mission(),
-        "ERR_AERO_FLIP",
+        None,
     ),
     "KSPSIM_FINS2": (
-        "two fins (SYM_X2): asymmetric fin set spins the rocket in roll",
+        (
+            "two fins (SYM_X2): the pair's roll torques cancel and the gimbal holds the kick, "
+            "orbit (as in KSP)"
+        ),
         rocket(booster=["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X2"]),
         plan(),
+        mission(),
+        None,
+    ),
+    "KSPSIM_SRB_NOFINS": (
+        (
+            "KSPSIM_SRB without fins: in KSP it holds the kick at 33 kPa (AoA 10.5 deg, autopilot "
+            "error 0.6 deg) and reaches orbit; the sim still tumbles it (docs/09 section 6.4)"
+        ),
+        rocket(booster=["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "SRB_HAMMER", "SYM_X2"]),
+        plan(),
+        mission(),
+        None,
+    ),
+    "KSPSIM_FIN1": (
+        (
+            "one lone fin: its lift rolls the rocket, but the pod's reaction wheel holds the "
+            "roll easily, orbit"
+        ),
+        rocket(booster=["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC"]),
+        plan(),
+        mission(),
+        None,
+    ),
+    "KSPSIM_FIN1_HARD": (
+        (
+            "one lone fin, 20 deg kick: at the larger angle of attack its roll torque beats the "
+            "pod's 5 kN*m wheel and the rocket spins up"
+        ),
+        rocket(booster=["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC"]),
+        plan(initial_pitch_deg=20),
         mission(),
         "ERR_ROLL_SPIN",
     ),
@@ -125,3 +162,60 @@ FLEET: dict[str, tuple[str, dict, dict, dict, str | None]] = {
         "ERR_NO_CONTROL",
     ),
 }
+
+
+# The part zoo: between them these crafts carry every catalog part and both payload builds (Mk1
+# pod and RC-001S probe core, with flow-locked ballast tanks), so flying them in the game checks
+# the exporter and the simulator part by part. Same tuple layout as FLEET.
+ZOO: dict[str, tuple[str, dict, dict, dict, str | None]] = {
+    "KSPZOO_PROBE": (
+        "0.5 t payload: RC-001S probe core + ballast FL-T200 on the reference rocket",
+        rocket(upper=["PAYLOAD_0.5T", "TANK_FLT400", "ENG_TERRIER"]),
+        plan(),
+        mission(payload_t=0.5),
+        None,
+    ),
+    "KSPZOO_HEAVY": (
+        "4.6 t payload (pod + FL-T800 + FL-T100 ballast) on a Jumbo-64 / Mainsail core",
+        rocket(
+            upper=["PAYLOAD_4.6T", "TANK_FLT800", "ENG_TERRIER"],
+            booster=["DECOUPLER", "TANK_JUMBO64", "ENG_MAINSAIL", "FINS_BASIC", "SYM_X4"],
+        ),
+        plan(),
+        mission(payload_t=4.6),
+        None,
+    ),
+    "KSPZOO_RECOVERY": (
+        "parachute, reaction wheel and heat shield on the pod; Reliant core with two Fleas",
+        rocket(
+            upper=["PARACHUTE_MK16", "PAYLOAD_0.8T", "REACTION_WHEEL", "HEATSHIELD_1M",
+                   "TANK_FLT200", "ENG_TERRIER"],
+            booster=["DECOUPLER", "TANK_FLT800", "ENG_RELIANT", "SRB_FLEA", "SYM_X2",
+                     "FINS_BASIC", "SYM_X4"],
+        ),
+        plan(),
+        mission(),
+        None,
+    ),
+    "KSPZOO_NOSE": (
+        "nose cone on a 1.2 t payload; Thumper SRB core with three fins",
+        rocket(
+            upper=["NOSECONE_AERO", "PAYLOAD_1.2T", "TANK_FLT400", "ENG_TERRIER"],
+            booster=["DECOUPLER", "SRB_THUMPER", "FINS_BASIC", "SYM_X3"],
+        ),
+        plan(),
+        mission(payload_t=1.2),
+        None,
+    ),
+    "KSPZOO_SKIPPER": (
+        "2 t payload; Jumbo-64 / Skipper core with four Hammers and four fins",
+        rocket(
+            upper=["PAYLOAD_2.0T", "TANK_FLT800", "ENG_TERRIER"],
+            booster=["DECOUPLER", "TANK_JUMBO64", "ENG_SKIPPER", "SRB_HAMMER", "SYM_X4",
+                     "FINS_BASIC", "SYM_X4"],
+        ),
+        plan(),
+        mission(payload_t=2.0),
+        None,
+    ),
+}  # fmt: skip

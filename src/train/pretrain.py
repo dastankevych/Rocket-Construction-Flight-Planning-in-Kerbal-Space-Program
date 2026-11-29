@@ -265,8 +265,17 @@ def run_pretrain(
 
     optimizer = build_optimizer(raw_model, learning_rate=learning_rate, weight_decay=weight_decay)
 
-    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
+    use_bf16 = (
+        device.type == "cuda"
+        and torch.cuda.get_device_capability(device)[0] >= 8
+        and torch.cuda.is_bf16_supported()
+    )
     use_fp16 = device.type == "cuda" and not use_bf16
+    precision_label = "bf16" if use_bf16 else ("fp16" if use_fp16 else "fp32")
     scaler = torch.amp.GradScaler("cuda", enabled=use_fp16)
 
     def _autocast_ctx() -> Any:
@@ -279,7 +288,7 @@ def run_pretrain(
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         metrics_path = checkpoint_dir / "metrics.jsonl"
         print(
-            f"[Stage 1 Pretrain] device={device} world_size={world_size} "
+            f"[Stage 1 Pretrain] device={device} precision={precision_label} world_size={world_size} "
             f"params_total={param_stats['total']:,} trainable={param_stats['trainable']:,} "
             f"frozen={param_stats['frozen']:,} train_tokens={train_ds.total_tokens:,}"
         )

@@ -269,7 +269,7 @@ SIM_PARAMS: dict[str, float] = {
     "MIN_FINE_THROTTLE": 0.05,           # Lowest throttle used by the fine-targeting taper
     # --- 3D stability & control ---
     "AERO_LEVER_RATIO": 3.0,             # calib: CoP lever / gimbal lever for a finless stack
-    "STABLE_FLIP_Q_SIN_ALPHA_PA": 4_000.0,  # calib: q*sin(AoA) a finned (stable) rocket survives
+    "STABLE_FLIP_AOA_DEG": 30.0,         # finned stack tumbles past the fin lift peak (sin a 0.5)
     "FLIP_MIN_Q_PA": 2_000.0,            # calib: below this q (~30 km+) stacks drift, never tumble
     "REACTION_WHEEL_TORQUE_KNM": 5.0,    # Small Inline Reaction Wheel torque (KSP stock), kN*m
     "COMMAND_POD_TORQUE_KNM": 5.0,       # Mk1 pod built-in wheel (KSP stock); holds, never steers

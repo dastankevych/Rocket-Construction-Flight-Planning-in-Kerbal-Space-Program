@@ -51,11 +51,14 @@ OUT_DIR = REPO / "artifacts" / "calibration"
 
 # ----------------------------------------------------------------------------- helpers
 def require(obj: object, name: str) -> object:
-    if not hasattr(obj, name):
+    # Check the class: reading some properties raises in the wrong state (autopilot.error).
+    if not hasattr(type(obj), name) and not hasattr(obj, name):
         raise SystemExit(
             f"kRPC object {type(obj).__name__} has no '{name}'. Check that the kRPC server mod and "
             "the krpc Python client are the same 0.8.x version."
         )
+    if isinstance(getattr(type(obj), name, None), property):
+        return None  # exists; do not read it here (some raise in the wrong state)
     return getattr(obj, name)
 
 

@@ -85,8 +85,8 @@ FLEET: dict[str, tuple[str, dict, dict, dict, str | None]] = {
     ),
     "KSPSIM_SRB": (
         (
-            "two Hammer SRBs strapped to the booster (TWR 3.4): already at 33 kPa when the "
-            "14 deg kick comes at 1 km, it tumbles"
+            "two Hammer SRBs strapped to the booster (TWR 3.4): 33 kPa at the 1 km kick, the fins "
+            "keep it on prograde (no tumble in KSP), up through ~58 kPa max-Q to orbit"
         ),
         rocket(
             booster=[
@@ -101,7 +101,7 @@ FLEET: dict[str, tuple[str, dict, dict, dict, str | None]] = {
         ),
         plan(),
         mission(),
-        "ERR_AERO_FLIP",
+        None,
     ),
     "KSPSIM_LOWTWR": (
         "Terrier as the first-stage engine: TWR < 1, never leaves the pad",

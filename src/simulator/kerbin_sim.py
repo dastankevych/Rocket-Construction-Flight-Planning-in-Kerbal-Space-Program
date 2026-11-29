@@ -400,6 +400,40 @@ class _Flight:
         n = v_norm(perp)
         return v_scale(perp, -force / n) if n > 1e-9 else (0.0, 0.0, 0.0)
 
+    def _trim_needed_kn(self, aoa: float, q: float, mach: float) -> float:
+        """Control side force needed to hold a finned stack at `aoa` (see _gimbal_trim), kN."""
+        body_area, n_fins = self.veh.lift_geometry()
+        body_k, fin_k, _ = lift_coefficients(aoa, body_area, n_fins)
+        blm, flm, _ = lift_mach_factors(mach)
+        return q * (
+            SIM_PARAMS["GIMBAL_TRIM_FIN"] * fin_k * flm
+            + SIM_PARAMS["GIMBAL_TRIM_BODY"] * body_k * blm
+        )
+
+    def _limit_aoa_to_control(
+        self, vs: Vec3, speed: float, q: float, sound: float, p_atm: float, u: float
+    ) -> None:
+        """A finned (stable) stack cannot be held further off the airflow than its control can
+        balance: past that angle the fins win and it weathervanes back toward prograde.
+
+        In KSP, KSPSIM_REF's 16-deg kick at 11 kPa pins the Swivel's gimbal and peaks at the AoA
+        where the needed side force reaches the gimbal's range; KSPSIM_SRB (33 kPa at its kick)
+        never gets past 0.1 deg instead of tumbling.
+        """
+        aoa = angle_between_deg(self.att, vs)
+        cap = self.veh.control_side_force_kN(p_atm, u)
+        mach = speed / sound
+        if aoa <= 0.0 or self._trim_needed_kn(aoa, q, mach) <= cap:
+            return
+        lo, hi = 0.0, aoa
+        for _ in range(20):
+            mid = 0.5 * (lo + hi)
+            if self._trim_needed_kn(mid, q, mach) > cap:
+                hi = mid
+            else:
+                lo = mid
+        self.att = rotate_towards(self.att, v_unit(vs), math.radians(aoa - lo))
+
     def _step(
         self, cmd: Vec3 | None, throttle: float, *, kick_phase: bool = False, fine: bool = False
     ) -> tuple[float, float]:
@@ -463,17 +497,22 @@ class _Flight:
                         f"Cannot follow guidance: attitude error {err:.1f} deg "
                         "with no gimbal/SAS authority",
                     )
+            if authority and stable and in_air and speed > 1.0 and q > 0.0:
+                self._limit_aoa_to_control(vs, speed, q, sound, p_atm, throttle)
 
         # --- aerodynamic stability: overturning moment vs control authority
         aoa = angle_between_deg(self.att, vs) if speed > 1.0 else 0.0
         if alt < ATM_HEIGHT and q > _FLIP_MIN_Q_PA and aoa > 0.0:
             sin_a = math.sin(math.radians(aoa))
             if stable:
-                if q * sin_a > SIM_PARAMS["STABLE_FLIP_Q_SIN_ALPHA_PA"]:
+                # Fins restore the nose as long as they still lift (stock Default.lift peaks at
+                # sin a = 0.5); the AoA a controller can hold is already capped by
+                # _limit_aoa_to_control, so a finned stack only tumbles past that range.
+                if aoa > SIM_PARAMS["STABLE_FLIP_AOA_DEG"]:
                     raise _Abort(
                         "ERR_AERO_FLIP",
-                        f"AoA {aoa:.1f} deg at Q={q / 1000:.1f} kPa "
-                        "overpowers even finned stability",
+                        f"AoA {aoa:.1f} deg at Q={q / 1000:.1f} kPa: past the fins' "
+                        "restoring range, the stack tumbles",
                     )
             else:
                 overturn = (

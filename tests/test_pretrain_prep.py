@@ -35,6 +35,7 @@ from simulator.constants import (
     PASSPORT_END_DIM,
     PASSPORT_SCALES,
     PASSPORT_START_DIM,
+    RETIRED_ERROR_CODES,
     STAGE_SUM_END_DIM,
     STAGE_SUM_START_DIM,
     SYMMETRY_TOKENS,
@@ -148,8 +149,8 @@ def test_parse_stage_tokens_with_symmetry_modifiers() -> None:
 
     # Paired radial SRBs: mass, thrust, cost double; Isp stays 195s
     srb2 = parse_stage_tokens(["DECOUPLER", "SRB_HAMMER", "SYM_X2"])
-    assert srb2.m_wet == pytest.approx(0.05 + 2 * 3.56)
-    assert srb2.m_dry == pytest.approx(0.05 + 2 * 0.75)
+    assert srb2.m_wet == pytest.approx(0.04 + 2 * 3.5625)
+    assert srb2.m_dry == pytest.approx(0.04 + 2 * 0.75)
     assert srb2.thrust_asl == pytest.approx(2 * 197.9)
     assert srb2.thrust_vac == pytest.approx(2 * 227.0)
     assert srb2.isp_vac == pytest.approx(195.0)
@@ -187,7 +188,7 @@ def test_pretrain_filters_and_ksp_terms_generator(tmp_path: Path) -> None:
     sections = generate_ksp_terms_corpus(ksp_file)
     content = ksp_file.read_text(encoding="utf-8")
     assert len(sections) > 20
-    for tok in (*ALL_PART_TOKENS, *SYMMETRY_TOKENS.keys(), *ERROR_CODES, "PAYLOAD_1.2T", "[CALC]"):
+    for tok in (*ALL_PART_TOKENS, *SYMMETRY_TOKENS.keys(), *(c for c in ERROR_CODES if c not in RETIRED_ERROR_CODES), "PAYLOAD_1.2T", "[CALC]"):
         assert tok in content
 
 

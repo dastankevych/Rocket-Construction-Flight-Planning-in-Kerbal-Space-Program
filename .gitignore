@@ -31,3 +31,7 @@ artifacts/tokenizers/*
 *.craft
 wandb/
 logs/
+
+# KSP test crafts and kRPC calibration outputs (regenerate with scripts/ksp_calibration)
+artifacts/ksp_craft/
+artifacts/calibration/

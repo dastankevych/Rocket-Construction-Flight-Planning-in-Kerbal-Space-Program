@@ -25,6 +25,7 @@ from tqdm import tqdm
 from simulator.constants import (
     ERROR_CODES,
     KERBIN_CONSTANTS,
+    RETIRED_ERROR_CODES,
     STRUCTURAL_SPECIAL_TOKENS,
     SYMMETRY_TOKENS,
 )
@@ -156,7 +157,7 @@ def generate_ksp_terms_sections() -> list[str]:
         "Structural Protocol Tokens: "
         + " ".join(STRUCTURAL_SPECIAL_TOKENS)
         + "\nFailure & Diagnostic Error Codes: "
-        + " ".join(ERROR_CODES)
+        + " ".join(c for c in ERROR_CODES if c not in RETIRED_ERROR_CODES)
         + "\nSymmetry Modifiers (applied to preceding part token): "
         + " ".join(f"{tok}={mult}x" for tok, mult in SYMMETRY_TOKENS.items())
     )
@@ -180,10 +181,12 @@ def generate_ksp_terms_sections() -> list[str]:
     sections.append(
         "Symmetry & Multiplicity Rules (SYM_X1, SYM_X2, SYM_X3, SYM_X4, SYM_X6, SYM_X8):\n"
         "Symmetry tokens always follow the part they multiply without changing Isp.\n"
-        "Example symmetric fins: FINS_BASIC SYM_X4 gives 4 fins (m_wet = 0.04 t, cost = 100), "
-        "preventing ERR_AERO_FLIP and ERR_ROLL_SPIN.\n"
-        "Example asymmetric fins: FINS_BASIC SYM_X2 gives 2 fins (m_wet = 0.02 t, cost = 50), "
-        "provoking ERR_ROLL_SPIN.\n"
+        "Example symmetric fins: FINS_BASIC SYM_X4 gives 4 fins (m_wet = 0.04 t, cost = 100): "
+        "the stack weathervanes into the airflow, preventing ERR_AERO_FLIP even at high Q.\n"
+        "Example fin pair: FINS_BASIC SYM_X2 gives 2 fins (m_wet = 0.02 t, cost = 50) 180 deg "
+        "apart: their roll torques cancel, but they stabilize only one plane.\n"
+        "Example lone fin: FINS_BASIC without SYM_X* rolls the rocket at angle of attack; on a "
+        "hard kick its torque beats the pod's wheel and causes ERR_ROLL_SPIN.\n"
         "Example radial boosters: SRB_HAMMER SYM_X2 doubles wet mass, dry mass, thrust, and cost "
         "while keeping Isp = 195 s."
     )

@@ -72,6 +72,77 @@ pytest
 
 ---
 
+## 3D-симулятор Кербина `kerbin_sim` (этап А)
+
+Чистый Python (без numpy), детерминированный, ~25 мс на полный полёт до орбиты. Физика и все параметры описаны в [docs/08, раздел 4](docs/08_PARTS_AND_CONSTANTS_REFERENCE.md).
+
+```python
+from simulator import simulate_mission, format_flight_log, launch_azimuth_for_inclination
+
+mission = {"payload": {"mass_t": 1.2}, "milestones": [{"type": "ORBIT", "body": "KERBIN", "alt_km": 85, "inc_deg": 10}],
+           "constraints": {"max_budget": 12000, "max_start_mass_t": 24.0}}
+rocket = {"stages_top_down": [
+    {"stage": 2, "parts": ["PAYLOAD_1.2T", "TANK_FLT400", "ENG_TERRIER"]},
+    {"stage": 1, "parts": ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"]},
+]}
+plan = {"launch_azimuth_deg": launch_azimuth_for_inclination(10),  # 80° — инерциальный азимут
+        "gravity_turn_start_m": 1000, "initial_pitch_deg": 16, "max_q_throttle_pct": 75,
+        "milestone_burns": [{"milestone_idx": 0, "trigger": "AT_APOAPSIS", "attitude": "PROGRADE",
+                             "action": "CIRCULARIZE", "target_pe_km": 85}]}
+
+result = simulate_mission(mission, rocket, plan)
+print(result.success, result.error_code, result.orbit)  # True None OrbitalElements(... ~84.5x84.7 km, inc 10.0°)
+print(format_flight_log(result))                       # event-driven лог для этапа Long Context
+```
+
+### Калибровка по настоящей игре (KSP 1.12.5)
+
+* `python scripts/ksp_calibration/extract_ksp_parts.py ["путь/к/KSP"]` — сверяет каталог, drag-кубы, кривые сопротивления и подъёмной силы `Physics.cfg` и моменты маховиков с установленной игрой (только чтение); все разделы должны быть `OK`.
+* `python scripts/ksp_calibration/krpc_calibrate.py atmosphere|aero|fly` — точечные замеры через kRPC 0.8: атмосфера Кербина; сила сопротивления KSP (`simulate_aerodynamic_force_at`) по сетке высота × Mach × угол атаки для ракеты `KSPSIM_REF` на стартовом столе; лог реального полёта. `lift` — подъёмная сила и сопротивление по сетке угол атаки × Mach для ракет флота (по этим данным построена модель подъёмной силы, docs/08 раздел 4.8); `climate` — температура воздуха над KSC за целые игровые сутки и кривая давления (после неё `python scripts/ksp_calibration/build_air_tables.py` пересобирает `src/simulator/ksp_air.py`). Результаты пишутся в `artifacts/calibration/`.
+* `python scripts/ksp_calibration/game_vs_sim.py run --program orbit|vertical --repeats 2` — летит одной и той же программой управления (тангаж, курс, газ по времени) в игре и в симуляторе и сравнивает траектории; автопилот kRPC подправляется медленной внешней петлёй (держит ~0.5° ниже команды без неё; `--no-trim` отключает), время суток старта передаётся в симулятор. `compare FILE --resim` пересчитывает сохранённый прогон текущей физикой без игры. Нужны мод kRPC в `GameData` и `pip install -e ".[ksp]"`.
+* `python scripts/ksp_calibration/make_test_crafts.py --save <песочница>` — собирает испытательный флот (`scripts/ksp_calibration/test_fleet.py`) в настоящие `.craft` (экспорт `src/demo/craft_export.py`) и кладёт их в VAB сейва: эталон, выходящий на орбиту, и ракеты, которые должны разбиться разными способами (без перьев, два пера, жёсткий кивок, SRB-ускорители (проходят Max-Q ~58 кПа на перьях), слабый TWR, нехватка `dV`, двигатель без gimbal). Затем `python scripts/ksp_calibration/krpc_calibrate.py fleet` запускает каждую в игре автопилотом симулятора и сравнивает исход с предсказанием `kerbin_sim`.
+
+`SimResult` содержит `status` (`ORBIT` / `ORBIT_MISMATCH` / `FAILED` / `INVALID`), первый код ошибки `error_code`, все нарушения `violations`, итоговую орбиту, пиковую перегрузку `max_g` (только замер: предела перегрузки, как и в KSP, нет), `max_q`, стоимость, стартовую массу, остаток `dV`, события и телеметрию. Тесты: `pytest tests/test_kerbin_sim.py`.
+
+### Запуск на кластере без игры (`simulator.batch`)
+
+Симулятору не нужны ни KSP, ни сторонние пакеты: все данные игры (drag-кубы, кривые `Physics.cfg`, каталог) уже лежат в `src/simulator`. Достаточно Python ≥ 3.10 и папки `src` (она уже есть в Docker-образе). Скорость: ~55 мс на полёт до орбиты в одном потоке, ~190 полётов/с на 16 ядрах.
+
+```bash
+# JSONL -> JSONL на всех ядрах ноды (число процессов: --workers, KERBIN_SIM_WORKERS или выделенные задаче CPU)
+PYTHONPATH=src python -m simulator.batch run answers.jsonl results.jsonl
+PYTHONPATH=src python -m simulator.batch run answers.jsonl results.jsonl --telemetry  # + события и телеметрия
+PYTHONPATH=src python -m simulator.batch validate missions.jsonl                       # проверить миссии до обучения
+```
+
+Входная строка: `{"id": ..., "mission": {...}, "completion": "<think>...</think><rocket>...</rocket><flight_plan>...</flight_plan>"}` или вместо `completion` готовые объекты `"rocket"` + `"flight_plan"`. В выходной строке: `verdict` (`ORBIT` или код `ERR_*`), `reward`, орбита, `max_g`, `max_q_pa`, стоимость, масса, `launch_twr`, остаток `dV` и `sim_version` (хэш исходников симулятора, чтобы не смешивать датасеты разных версий физики). Для большого объёма разбейте JSONL на шарды и запустите по процессу на ноду.
+
+GRPO (`TRL`): награда считается в пуле процессов, который создаётся один раз на весь прогон.
+
+```python
+from simulator.batch import make_grpo_reward
+
+trainer = GRPOTrainer(..., reward_funcs=[make_grpo_reward()],
+                      args=GRPOConfig(..., remove_unused_columns=False))  # колонка "mission" в датасете
+```
+
+Миссия берётся из колонки `mission` датасета (лучше хранить её JSON-строкой: колонка-словарь в HF `datasets` превращается в Arrow-структуру с общим набором ключей), иначе из блока `<mission>` в промпте. Пул запускается через `spawn` (безопасно после инициализации CUDA), поэтому код обучения должен быть под `if __name__ == "__main__":`. При нескольких рангах на ноде ядра делятся по `LOCAL_WORLD_SIZE`.
+
+Награда (docs/07, раздел 3) с двумя защитами, чтобы валидная ракета никогда не получала меньше, чем мусорный ответ:
+
+| Исход | Награда |
+| :--- | :--- |
+| Невалидный ответ (JSON, неизвестная или запрещённая деталь, NaN, > 6 ступеней) | `-3.0` |
+| Не оторвалась от стола (стартовый TWR < 1) | `-1.5` |
+| Взлетела и погибла (переворот, вращение, падение, нехватка `dV`, ...) | от `-1` до `+1` по прогрессу (высота + горизонтальная скорость) |
+| Стабильная орбита, но не та высота или наклонение | `+2 − 0.25` за каждую ширину допуска сверх допуска, штраф ограничен 1 (итого от `+1` до `+2`) |
+| Миссия выполнена | `+10` (+ бонус за экономию бюджета/массы) |
+| Превышен бюджет (`max_budget`) или стартовая масса (`max_start_mass_t`) | ещё `-2.5` (без бонуса), но не ниже `-2.9` |
+
+Ответ, на котором симулятор упал с исключением, тоже получает `-3`, но помечается `sim_exception: true` с трейсбеком: это баг симулятора, о нём нужно сообщить. Параметры награды лежат в `REWARD_PARAMS`. Тесты: `pytest tests/test_batch.py`.
+
+---
+
 ## Сборка претрейн-датасета и запуск в датацентре (GPU Docker)
 
 ### 1. Локальная сборка среднего корпуса (~100–150 МБ) и упаковка в `uint16` `.bin`

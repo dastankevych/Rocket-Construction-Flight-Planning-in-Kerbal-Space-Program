@@ -117,7 +117,8 @@
     "ksp_name": "liquidEngine3_v2",
     "bulkhead": "size1",
     "propellant": "LFO",
-    "pack": "Squad"
+    "pack": "Squad",
+    "isp_zero_atm": 3.0
   },
   {
     "token": "ENG_SWIVEL",
@@ -137,7 +138,8 @@
     "ksp_name": "liquidEngine2_v2",
     "bulkhead": "size1",
     "propellant": "LFO",
-    "pack": "Squad"
+    "pack": "Squad",
+    "isp_zero_atm": 6.0
   },
   {
     "token": "ENG_RELIANT",
@@ -157,7 +159,8 @@
     "ksp_name": "liquidEngine_v2",
     "bulkhead": "size1",
     "propellant": "LFO",
-    "pack": "Squad"
+    "pack": "Squad",
+    "isp_zero_atm": 7.0
   },
   {
     "token": "ENG_SKIPPER",
@@ -177,7 +180,8 @@
     "ksp_name": "engineLargeSkipper_v2",
     "bulkhead": "size2",
     "propellant": "LFO",
-    "pack": "Squad"
+    "pack": "Squad",
+    "isp_zero_atm": 6.0
   },
   {
     "token": "ENG_MAINSAIL",
@@ -197,7 +201,8 @@
     "ksp_name": "liquidEngineMainsail_v2",
     "bulkhead": "size2",
     "propellant": "LFO",
-    "pack": "Squad"
+    "pack": "Squad",
+    "isp_zero_atm": 9.0
   },
   {
     "token": "SRB_FLEA",
@@ -210,34 +215,36 @@
     "isp_asl": 140.0,
     "isp_vac": 165.0,
     "cost": 200,
-    "drag_area": 0.0,
+    "drag_area": 1.2,
     "gimbal_deg": 0.0,
     "throttleable": false,
     "role": "Small solid rocket booster",
     "ksp_name": "solidBooster_sm_v2",
     "bulkhead": "size1, srf",
     "propellant": "SolidFuel",
-    "pack": "Squad"
+    "pack": "Squad",
+    "isp_zero_atm": 6.0
   },
   {
     "token": "SRB_HAMMER",
     "display_name": "RT-10 \"Hammer\"",
     "category": "srb",
-    "m_wet": 3.56,
+    "m_wet": 3.5625,
     "m_dry": 0.75,
     "thrust_asl": 197.9,
     "thrust_vac": 227.0,
     "isp_asl": 170.0,
     "isp_vac": 195.0,
     "cost": 400,
-    "drag_area": 0.0,
+    "drag_area": 1.2,
     "gimbal_deg": 0.0,
     "throttleable": false,
     "role": "Standard low-cost solid booster (high-G risk near burnout)",
     "ksp_name": "solidBooster_v2",
     "bulkhead": "size1, srf",
     "propellant": "SolidFuel",
-    "pack": "Squad"
+    "pack": "Squad",
+    "isp_zero_atm": 7.0
   },
   {
     "token": "SRB_THUMPER",
@@ -250,21 +257,22 @@
     "isp_asl": 175.0,
     "isp_vac": 210.0,
     "cost": 850,
-    "drag_area": 0.0,
+    "drag_area": 1.2,
     "gimbal_deg": 0.0,
     "throttleable": false,
     "role": "Heavy solid strap-on/core booster",
     "ksp_name": "solidBooster1-1",
     "bulkhead": "size1, srf",
     "propellant": "SolidFuel",
-    "pack": "Squad"
+    "pack": "Squad",
+    "isp_zero_atm": 6.0
   },
   {
     "token": "DECOUPLER",
     "display_name": "TD-12 Decoupler",
     "category": "decoupler",
-    "m_wet": 0.05,
-    "m_dry": 0.05,
+    "m_wet": 0.04,
+    "m_dry": 0.04,
     "thrust_asl": 0.0,
     "thrust_vac": 0.0,
     "isp_asl": 0.0,
@@ -343,8 +351,8 @@
     "token": "HEATSHIELD_1M",
     "display_name": "Heat Shield (1.25m)",
     "category": "recovery",
-    "m_wet": 0.2,
-    "m_dry": 0.2,
+    "m_wet": 0.3,
+    "m_dry": 0.3,
     "thrust_asl": 0.0,
     "thrust_vac": 0.0,
     "isp_asl": 0.0,

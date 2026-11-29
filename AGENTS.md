@@ -25,6 +25,7 @@
 7. [05_STAGE_5_PREFERENCE_OPTIMIZATION_RFT_DPO.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/05_STAGE_5_PREFERENCE_OPTIMIZATION_RFT_DPO.md) — RFT (Rejection Sampling) / DPO с оценкой от симулятора.
 8. [06_STAGE_6_REASONING.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/06_STAGE_6_REASONING.md) — генерация `<think>` через Top-Down сборку + намеренную поломку (Sabotage).
 9. [07_STAGE_7_RLVR_AND_DEMO.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/07_STAGE_7_RLVR_AND_DEMO.md) — GRPO (`TRL`) с наградой от `kerbin_sim.py` + запуск в реальном KSP через `kRPC`.
+10. [09_SIMULATOR_DESIGN_DECISIONS.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/09_SIMULATOR_DESIGN_DECISIONS.md) — почему симулятор устроен именно так: решения, компромиссы, неочевидные места и открытые вопросы. Обязательно перед правкой `simulator/` или `demo/craft_export.py`.
 
 ---
 
@@ -34,8 +35,8 @@
 
 1. **Этап А: Физический движок и справочник (`simulator/`)**
    * Реализовать `constants.py` и `parts.py` строго по [08_PARTS_AND_CONSTANTS_REFERENCE.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/08_PARTS_AND_CONSTANTS_REFERENCE.md).
-   * Реализовать `kerbin_sim.py` (3D-динамика подъёма, проверка `TWR`, `Max-Q`, `ERR_AERO_FLIP`, `ERR_ROLL_SPIN`, `ERR_G_LIMIT`, `ERR_INC_MISMATCH`, орбитальный дожиг).
-   * Написать юнит-тесты: проверить, что эталонная 2-ступенчатая ракета выходит на орбиту Кербина 85 км, а сломанная (без перьев / с SRB при низком `max_g` / неверным азимутом) стабильно ловит соответствующий `ERR_*`.
+   * Реализовать `kerbin_sim.py` (3D-динамика подъёма, проверка `TWR`, `Max-Q`, `ERR_AERO_FLIP`, `ERR_ROLL_SPIN`, `ERR_INC_MISMATCH`, орбитальный дожиг). Предела перегрузки нет — как и в KSP: пиковая перегрузка только измеряется.
+   * Написать юнит-тесты: проверить, что эталонная 2-ступенчатая ракета выходит на орбиту Кербина 85 км, а сломанная (без перьев / без gimbal и маховика / неверным азимутом) стабильно ловит соответствующий `ERR_*`.
 2. **Этап Б: Генератор миссий и осмысленных ракет (`data/`)**
    * Реализовать Top-Down сборщик ракет (сверху вниз по шаблону ступени) + модуль намеренной поломки (Sabotage) для генерации пар `(good_solution, broken_solution)`.
    * Реализовать сериализацию в форматы для этапов Midtrain, Long Context, Format SFT и Reasoning (`<think>`).

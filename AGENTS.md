@@ -1,0 +1,58 @@
+# Инструкция для агента и разработчика (`AGENTS.md`)
+
+Этот файл — точка входа для любого ИИ-агента или разработчика, который открывает директорию `/Users/daniil.stankevych/Code/Hw/RLDL/model`.
+
+---
+
+## 1. О чём этот проект
+Мы строим с нуля компактную специализированную нейросеть (~100M параметров) **«Rocket Design & Flight Planning»** для проектирования ракет и расчёта предполётной циклограммы запуска в физике **Kerbal Space Program (KSP)**.
+
+* **Вход модели:** строгий JSON `<mission>` (`payload`, `milestones`, `constraints`, `available_parts`).
+* **Выход модели:** черновик рассуждений `<think>...</think>` (с расчётами, проверкой 3D-устойчивости и `[BACKTRACK]`) + строгий JSON `<rocket>` и `<flight_plan>`.
+* **Ключевая фишка архитектуры:** гибридный 12-слойный трансформер (`d_model=768`, словарь BPE `8 192`), где слои **5 и 6** — заранее настроенные и замороженные технические слои-калькуляторы (сложение масс/цен ступени и расчёт $\text{TWR}$ / $\Delta v$ Циолковского), пишущие точные числа в выделенные слоты `752..767` сквозного коридора (`Residual Stream`).
+
+---
+
+## 2. В каком порядке читать документацию
+
+Читай файлы строго по порядку:
+1. [00_ARCHITECTURE_AND_OVERVIEW.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/00_ARCHITECTURE_AND_OVERVIEW.md) — общая карта, вход/выход, гибридная архитектура и план модулей.
+2. [08_PARTS_AND_CONSTANTS_REFERENCE.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/08_PARTS_AND_CONSTANTS_REFERENCE.md) — **единый источник истины** по константам Кербина и ТТХ всех деталей (использовать и в симуляторе, и в эмбеддингах модели).
+3. [01_STAGE_1_PRETRAIN.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/01_STAGE_1_PRETRAIN.md) — обучение токенизатора 8K, настройка/заморозка слоёв 5–6, претрейн на физике.
+4. [02_STAGE_2_MIDTRAIN.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/02_STAGE_2_MIDTRAIN.md) — KSP Wiki, `.craft`, синтетические расчёты ступеней.
+5. [03_STAGE_3_LONG_CONTEXT.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/03_STAGE_3_LONG_CONTEXT.md) — быстрый 3D-симулятор `kerbin_sim.py` и event-driven телеметрия.
+6. [04_STAGE_4_FORMAT_FOLLOWING.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/04_STAGE_4_FORMAT_FOLLOWING.md) — строгий JSON-to-JSON SFT с `available_parts` и `milestones`.
+7. [05_STAGE_5_PREFERENCE_OPTIMIZATION_RFT_DPO.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/05_STAGE_5_PREFERENCE_OPTIMIZATION_RFT_DPO.md) — RFT (Rejection Sampling) / DPO с оценкой от симулятора.
+8. [06_STAGE_6_REASONING.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/06_STAGE_6_REASONING.md) — генерация `<think>` через Top-Down сборку + намеренную поломку (Sabotage).
+9. [07_STAGE_7_RLVR_AND_DEMO.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/07_STAGE_7_RLVR_AND_DEMO.md) — GRPO (`TRL`) с наградой от `kerbin_sim.py` + запуск в реальном KSP через `kRPC`.
+
+---
+
+## 3. Порядок реализации кода (Roadmap для агента)
+
+Не начинай с нейросети! Код пишется строго в таком порядке:
+
+1. **Этап А: Физический движок и справочник (`simulator/`)**
+   * Реализовать `constants.py` и `parts.py` строго по [08_PARTS_AND_CONSTANTS_REFERENCE.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/08_PARTS_AND_CONSTANTS_REFERENCE.md).
+   * Реализовать `kerbin_sim.py` (3D-динамика подъёма, проверка `TWR`, `Max-Q`, `ERR_AERO_FLIP`, `ERR_ROLL_SPIN`, `ERR_G_LIMIT`, `ERR_INC_MISMATCH`, орбитальный дожиг).
+   * Написать юнит-тесты: проверить, что эталонная 2-ступенчатая ракета выходит на орбиту Кербина 85 км, а сломанная (без перьев / с SRB при низком `max_g` / неверным азимутом) стабильно ловит соответствующий `ERR_*`.
+2. **Этап Б: Генератор миссий и осмысленных ракет (`data/`)**
+   * Реализовать Top-Down сборщик ракет (сверху вниз по шаблону ступени) + модуль намеренной поломки (Sabotage) для генерации пар `(good_solution, broken_solution)`.
+   * Реализовать сериализацию в форматы для этапов Midtrain, Long Context, Format SFT и Reasoning (`<think>`).
+3. **Этап В: Токенизатор и гибридный трансформер (`model/`)**
+   * Обучить BPE-токенизатор на `8 192` токена с фиксированными спец-токенами и именами всех деталей.
+   * Собрать 12-слойный Transformer (`d_model=768`, `tied_embeddings=True`).
+   * Вшить паспорта деталей в эмбеддинги (`752..756`), отдельно обучить/настроить и заморозить Слой 5 (Attention-сумматор) и Слой 6 (FFN-калькулятор `TWR`/`dV`/`G_max`).
+4. **Этап Г: Пайплайн обучения и демо (`train/` и `demo/`)**
+   * Последовательно прогнать SFT/Pretrain этапы и финальный `GRPOTrainer` (`TRL`) с функцией награды от `kerbin_sim.py`.
+   * Подключить экспорт `.craft` + автопилот через `kRPC` для живого запуска в KSP.
+
+---
+
+## 4. Жёсткие инварианты (что запрещено менять без пересборки всего пайплайна)
+
+1. **Только физика Кербина:** не подмешивать данные запусков Земли (SpaceX/NASA) в полётную телеметрию и расчёты $\Delta v$.
+2. **Единый каталог деталей:** симулятор, генератор датасетов и эмбеддинги модели обязаны брать числа строго из одного источника ([08_PARTS_AND_CONSTANTS_REFERENCE.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/08_PARTS_AND_CONSTANTS_REFERENCE.md)).
+3. **Замок на слотах `752..767` и слоях 5–6:** обучаемые слои (1–4 и 7–12) не имеют права писать в координаты `752..767` (маска на выходе), а веса Этажей 5 и 6 всегда имеют `requires_grad = False`.
+4. **Без естественного языка на входе:** вход модели на этапах 4–7 — всегда строгий JSON `<mission>` с `available_parts` и `milestones`.
+5. **Обязательное 3D:** симулятор обязан проверять азимут/наклонение орбиты, управление (Gimbal/SAS) и 3D-симметрию стабилизаторов (`ERR_ROLL_SPIN`).

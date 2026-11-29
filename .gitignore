@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# IDE & OS
+.DS_Store
+.idea/
+.vscode/
+
+# Artifacts: datasets, checkpoints, logs (keep directory structure via .gitkeep)
+artifacts/checkpoints/*
+!artifacts/checkpoints/.gitkeep
+artifacts/datasets/*
+!artifacts/datasets/.gitkeep
+artifacts/tokenizers/*
+!artifacts/tokenizers/.gitkeep
+
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.jsonl
+*.parquet
+*.csv
+*.craft
+wandb/
+logs/

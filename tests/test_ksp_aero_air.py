@@ -93,3 +93,30 @@ def test_engine_isp_follows_the_games_curve() -> None:
     for p_atm, game_isp in ((0.1025, 312.688), (0.5289, 281.562), (0.8575, 258.855)):
         assert swivel.isp_at(p_atm) == pytest.approx(game_isp, abs=0.15)
     assert swivel.isp_at(0.0) == 320.0 and swivel.isp_at(1.0) == pytest.approx(250.0)
+
+
+def test_gimbal_pushes_against_fin_lift_while_holding_attitude() -> None:
+    # Measured in KSP (thrust directions in flight): holding an AoA, the Swivel's gimbal pushes
+    # sideways against the lift, ~0.74 of the fins' normal force, saturating at its 3 degrees.
+    from simulator.atmosphere import kerbin_air
+    from simulator.kerbin_sim import _Flight
+    from simulator.mission import parse_flight_plan, parse_mission
+
+    mission = parse_mission(
+        {"payload": {"mass_t": 0.8}, "milestones": [{"type": "ORBIT", "alt_km": 80}]}
+    )
+    plan = parse_flight_plan(
+        {"launch_azimuth_deg": 90, "gravity_turn_start_m": 1000, "initial_pitch_deg": 10}, mission
+    )
+    fl = _Flight(Vehicle.from_rocket_json(REF), plan, mission, 0.2, False, kerbin_air())
+    fl.att = (0.0, 0.0, 1.0)
+    a = math.radians(4.0)
+    vs = (math.sin(a) * 300.0, 0.0, math.cos(a) * 300.0)  # flow 4 deg off the nose
+    side = fl._gimbal_trim(vs, 300.0, 20_000.0, 330.0, 4.0, 0.5, 1.0)
+    lift_dir = (-math.cos(a), 0.0, math.sin(a))
+    push = sum(x * y for x, y in zip(side, lift_dir, strict=True))
+    assert push < 0.0  # against the lift
+    cap = fl.veh.gimbal_side_force_kN(0.5, 1.0)
+    big = fl._gimbal_trim(vs, 300.0, 200_000.0, 330.0, 4.0, 0.5, 1.0)
+    assert math.sqrt(sum(x * x for x in big)) == pytest.approx(cap)  # saturates
+    assert fl._gimbal_trim(vs, 300.0, 20_000.0, 330.0, 4.0, 0.5, 0.0) == (0.0, 0.0, 0.0)  # no burn

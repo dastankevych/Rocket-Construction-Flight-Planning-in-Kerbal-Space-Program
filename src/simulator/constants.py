@@ -251,6 +251,8 @@ SIM_PARAMS: dict[str, float] = {
     "CN_ALPHA_PER_RAD": 2.0,             # Slender-body normal-force slope (per radian of AoA)
     "BODY_LIFT_AREA_PER_SIDE": 0.83,     # calib: KSP body-lift area per m^2 of stack side face
     "BODY_LIFT_AREA_PER_RADIAL_SIDE": 0.6,  # calib: same for radial parts (partly occluded)
+    "GIMBAL_TRIM_FIN": 0.74,             # calib: gimbal side force per kN of fin normal force
+    "GIMBAL_TRIM_BODY": -0.2,            # calib: ... per kN of body lift (acts ahead of the CoM)
     # --- Guidance (MechJeb/kRPC-like autopilot) ---
     "MAX_Q_ZONE_PA": 10_000.0,           # calib: q above which max_q_throttle_pct applies, Pa
     "SLEW_RATE_DPS": 5.0,                # calib: slew rate with gimbal/REACTION_WHEEL, deg/s

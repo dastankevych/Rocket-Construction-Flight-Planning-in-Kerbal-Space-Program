@@ -149,9 +149,7 @@ class _Abort(Exception):
 # Aero state held fixed over a step: (cos AoA, sin AoA, tip / tail / side drag tables, nose
 # direction, body-lift, fin-normal and fin-profile factors from aero.lift_coefficients, the
 # air's density-and-sound lookup).
-Weights = tuple[
-    float, float, list[float], list[float], list[float], Vec3, float, float, float, Any
-]
+Weights = tuple[float, float, list[float], list[float], list[float], Vec3, float, float, float, Any]
 
 
 def _aero_kn(
@@ -372,6 +370,36 @@ class _Flight:
         )
 
     # ------------------------------------------------------------------ one powered/atmo step
+    def _gimbal_trim(
+        self, vs: Vec3, speed: float, q: float, sound: float, aoa: float, p_atm: float, u: float
+    ) -> Vec3:
+        """Side force of the engine gimbal holding the attitude against the aerodynamic moment, kN.
+
+        At an angle of attack the fins (and the body) push the tail sideways; to hold the nose
+        where guidance wants it, the gimbal must push back. Measured in KSP 1.12 (thrust
+        directions logged in flight, game_vs_sim.py): the side force is
+        GIMBAL_TRIM_FIN * fin normal force + GIMBAL_TRIM_BODY * body lift, against the lift
+        direction, capped by the burning engines' gimbal range. Reaction wheels hold attitude
+        with torque alone, so without a gimballed engine burning there is no such force.
+        """
+        if q <= 0.0 or aoa <= 0.0 or speed <= 0.0:
+            return (0.0, 0.0, 0.0)
+        cap = self.veh.gimbal_side_force_kN(p_atm, u)
+        if cap <= 0.0:
+            return (0.0, 0.0, 0.0)
+        body_area, n_fins = self.veh.lift_geometry()
+        body_k, fin_k, _ = lift_coefficients(aoa, body_area, n_fins)
+        blm, flm, _ = lift_mach_factors(speed / sound)
+        force = q * (
+            SIM_PARAMS["GIMBAL_TRIM_FIN"] * fin_k * flm
+            + SIM_PARAMS["GIMBAL_TRIM_BODY"] * body_k * blm
+        )
+        force = max(-cap, min(cap, force))
+        u_hat = v_scale(vs, 1.0 / speed)
+        perp = v_sub(self.att, v_scale(u_hat, v_dot(self.att, u_hat)))
+        n = v_norm(perp)
+        return v_scale(perp, -force / n) if n > 1e-9 else (0.0, 0.0, 0.0)
+
     def _step(
         self, cmd: Vec3 | None, throttle: float, *, kick_phase: bool = False, fine: bool = False
     ) -> tuple[float, float]:
@@ -490,7 +518,9 @@ class _Flight:
             *lift_coefficients(aoa, body_area, n_fins),
             self.air.density_and_sound,
         )
-        thrust_vec = v_scale(self.att, thrust)
+        thrust_vec = v_add(
+            v_scale(self.att, thrust), self._gimbal_trim(vs, speed, q, sound, aoa, p_atm, throttle)
+        )
         if speed > 0.0 and rho > 0.0:
             drag_vec = _aero_kn(vs[0], vs[1], vs[2], speed, rho, sound, weights)
         else:

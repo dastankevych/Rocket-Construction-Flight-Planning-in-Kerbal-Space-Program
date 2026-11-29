@@ -210,6 +210,12 @@ def fly_in_game(
         "aero": conn.add_stream(getattr, f_srf, "aerodynamic_force"),
         "v_srf_s": conn.add_stream(getattr, v.flight(hybrid), "velocity"),
     }
+    # actual thrust direction of every engine (includes gimbal deflection), surface frame
+    thrust_dirs = [
+        conn.add_stream(e.thrusters[0].thrust_direction, srf)
+        for e in v.parts.engines
+        if e.thrusters
+    ]
     ctrl, ap = v.control, v.auto_pilot
     hour_angle = sun_hour_angle(sc, body)
     ctrl.sas = False
@@ -272,6 +278,7 @@ def fly_in_game(
             "dir_srf": s["dir"](),
             "aero_srf_n": _safe(s["aero"]),
             "v_srf_srf": _safe(s["v_srf_s"]),
+            "thrust_dirs": [_safe(d) for d in thrust_dirs],
             "trim_deg": math.degrees(math.asin(min(1.0, _norm(trim)))),
         }
 
@@ -338,7 +345,7 @@ def fly_in_game(
         samples.append(sample(s["ut"]() - t0, 0.0))
     except Exception:  # noqa: BLE001, S110 - the vessel may be gone
         pass
-    for stream in s.values():
+    for stream in [*s.values(), *thrust_dirs]:
         try:
             stream.remove()
         except Exception:  # noqa: BLE001, S110 - the vessel may be gone
@@ -381,13 +388,16 @@ def interp(samples: list[dict], t: float, key: str) -> float | None:
 
 
 def exact_program(game: dict) -> list[dict]:
-    """The attitude the game's rocket actually held, plus the commanded throttle."""
+    """The attitude the game's rocket actually held, and its throttle: the commanded one, except
+    where the game produced no thrust although throttle was up (the moment between a stage
+    burning out and the script pressing 'stage'), so the sim waits for the next stage like the
+    game did instead of lighting it at the instant of flameout."""
     return [
         {
             "t": x["t"],
             "pitch_deg": x["pitch_deg"],
             "heading_deg": x["heading_deg"],
-            "throttle": x["throttle"],
+            "throttle": 0.0 if x["t"] > 1.0 and x["thrust_kn"] < 0.5 else x["throttle"],
         }
         for x in game["samples"]
     ]

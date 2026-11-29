@@ -17,10 +17,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
+from demo.ksp_files import DEFAULT_KSP, children, floats, parse_confignode, value, values
 from simulator.constants import KSP_DRAG_CURVES, KSP_DRAG_GLOBALS
 from simulator.parts import KSP_DRAG_CUBES, KSP_PART_LENGTH_M, KSP_PARTS_CATALOG
 
-DEFAULT_KSP = Path(r"C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program")
 # KSP resource densities, t per unit.
 DENSITY = {"LiquidFuel": 0.005, "Oxidizer": 0.005, "SolidFuel": 0.0075, "Ablator": 0.001}
 TITLES = {
@@ -34,52 +34,6 @@ TITLES = {
     "NOSECONE_AERO": "Aerodynamic Nose Cone", "HEATSHIELD_1M": "Heat Shield (1.25m)",
     "PARACHUTE_MK16": "Mk16 Parachute",
 }  # fmt: skip
-
-
-def parse_confignode(text: str) -> dict:
-    """Minimal KSP ConfigNode parser -> {'values': [(key, value)], 'nodes': [(name, node)]}."""
-    root: dict = {"values": [], "nodes": []}
-    stack = [root]
-    pending = None
-    for raw in text.splitlines():
-        line = raw.split("//", 1)[0].strip()
-        while line:
-            if line.startswith("{"):
-                node = {"values": [], "nodes": []}
-                stack[-1]["nodes"].append((pending or "", node))
-                stack.append(node)
-                pending, line = None, line[1:].strip()
-            elif line.startswith("}"):
-                if len(stack) > 1:
-                    stack.pop()
-                line = line[1:].strip()
-            elif "=" in line and ("{" not in line or line.find("=") < line.find("{")):
-                key, value = line.split("=", 1)
-                value = value.strip()
-                closes = value.endswith("}") and "{" not in value
-                stack[-1]["values"].append((key.strip(), value[:-1].strip() if closes else value))
-                line = "}" if closes else ""
-            else:
-                m = re.match(r"([^{}]+?)\s*(\{.*)?$", line)
-                pending, line = m.group(1).strip(), (m.group(2) or "").strip()
-    return root
-
-
-def values(node: dict, key: str) -> list[str]:
-    return [v for k, v in node["values"] if k == key]
-
-
-def value(node: dict, key: str, default: str | None = None) -> str | None:
-    found = values(node, key)
-    return found[0] if found else default
-
-
-def children(node: dict, name: str) -> list[dict]:
-    return [n for nm, n in node["nodes"] if nm == name]
-
-
-def floats(text: str) -> list[float]:
-    return [float(x) for x in re.split(r"[,\s]+", text.strip()) if x]
 
 
 def load_parts(ksp: Path) -> dict[str, dict]:

@@ -109,10 +109,10 @@ def ratio_summary(rows: list[dict], key: str) -> dict:
     return {"n": len(vals), "min": vals[0], "median": vals[len(vals) // 2], "max": vals[-1]}
 
 
-def active_vessel(sc, launch: bool, timeout_s: float = 120.0):
-    """The active vessel; with `launch`, roll KSPSIM_REF out of the VAB (start from KSC scene)."""
+def active_vessel(sc, launch: bool, timeout_s: float = 120.0, craft: str = CRAFT):
+    """The active vessel; with `launch`, roll `craft` out of the VAB (recovering what is there)."""
     if launch:
-        require(sc, "launch_vessel_from_vab")(CRAFT)
+        require(sc, "launch_vessel_from_vab")(craft)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:  # the flight scene can take a while to load
             try:
@@ -120,11 +120,11 @@ def active_vessel(sc, launch: bool, timeout_s: float = 120.0):
             except Exception as exc:  # noqa: BLE001 - kRPC raises while the scene is loading
                 print(f"waiting for the flight scene ({type(exc).__name__})")
                 vessel = None
-            if vessel is not None and vessel.name == CRAFT:
+            if vessel is not None and vessel.name == craft:
                 time.sleep(2.0)  # let physics settle on the pad
                 return vessel
             time.sleep(1.0)
-        raise SystemExit(f"{CRAFT} did not appear within {timeout_s:.0f} s after launching it.")
+        raise SystemExit(f"{craft} did not appear within {timeout_s:.0f} s after launching it.")
     vessel = require(sc, "active_vessel")
     if vessel is None:
         raise SystemExit(f"No active vessel. Put {CRAFT} on the launch pad (or pass --launch).")
@@ -259,138 +259,288 @@ def cmd_aero(args: argparse.Namespace) -> None:
     print("saved", save("aero", {"craft": vessel.name, "rows": rows, "summary": summary}))
 
 
-# -------------------------------------------------------------------------------- fly
-def cmd_fly(args: argparse.Namespace) -> None:
-    conn = connect()
-    sc = conn.space_center
-    vessel = active_vessel(sc, launch=True)
-    require(vessel.orbit, "apoapsis_altitude")
-    kerbin = vessel.orbit.body
-    ref = kerbin.reference_frame
+# ------------------------------------------------------------------------------ flights
+G0 = 9.80665
+
+
+def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: float) -> dict:
+    """Launch `craft`, fly `plan` with the simulator's ascent logic and classify what happens.
+
+    Verdicts mirror kerbin_sim's codes: ORBIT, ERR_LOW_TWR, ERR_AERO_FLIP (AoA > 45 deg at
+    q > 2 kPa), ERR_ROLL_SPIN (> 40 deg/s), ERR_NO_CONTROL (autopilot error > 10 deg for 5 s while
+    powered), ERR_CRASH (impact or parts lost outside staging), ERR_DV_SHORT (out of propellant on
+    a suborbital path); ERR_G_LIMIT when G exceeds the mission's max_g. First failure wins.
+    """
+    vessel = active_vessel(sc, launch=True, craft=craft)
+    for obj, name in (
+        (vessel, "angular_velocity"),
+        (vessel, "orbital_reference_frame"),
+        (vessel.orbit, "time_to_apoapsis"),
+        (vessel.auto_pilot, "error"),
+    ):
+        require(obj, name)
+    body = vessel.orbit.body
+    ref = body.reference_frame
     flight = vessel.flight(ref)
-    surf_flight = vessel.flight(vessel.surface_reference_frame)
+    g_flight = vessel.flight(vessel.surface_reference_frame)
     ap = vessel.auto_pilot
     ap.reference_frame = vessel.surface_reference_frame
     ap.engaged = True
-    ap.target_pitch_and_heading(90.0, args.azimuth)
+    azimuth = float(plan["launch_azimuth_deg"])
+    turn_start = float(plan["gravity_turn_start_m"])
+    kick = float(plan["initial_pitch_deg"])
+    max_q_throttle = float(plan.get("max_q_throttle_pct", 100.0)) / 100.0
+    target_alt = float(mission["milestones"][0]["alt_km"]) * 1000.0
+    max_g = mission.get("constraints", {}).get("max_g")
+    model = Vehicle.from_rocket_json(rocket)
+    ap.target_pitch_and_heading(90.0, azimuth)
     vessel.control.throttle = 1.0
-    model = Vehicle.from_rocket_json(REFERENCE_ROCKET)
     time.sleep(1.0)
     vessel.control.activate_next_stage()
 
-    sin_kick = math.cos(math.radians(args.kick))
-    phase = "VERTICAL"
+    sin_kick = math.cos(math.radians(kick))
+    phase, verdict, detail = "VERTICAL", None, ""
     log: list[dict] = []
-    staged = 0  # 0 = booster firing, 1 = booster dropped / upper stage
-    presses = 1  # staging key presses so far (the first one lit the booster)
-    seen_thrust = False  # burnout only counts after this stage produced thrust
-    last_press = sc.ut
-    lifted_off = False
+    events: list[tuple[float, str]] = []
+    staged, presses, seen_thrust = 0, 1, False
     t0 = sc.ut
-    while True:
-        alt = flight.mean_altitude
-        vel = flight.velocity  # airspeed vector in Kerbin's rotating frame
-        speed = v_norm(vel)
-        up = v_unit(vessel.position(ref))
-        sin_v = v_dot(vel, up) / speed if speed > 1.0 else 1.0
-        if phase == "VERTICAL" and alt >= args.turn_start:
-            phase = "KICK"
-        if phase == "KICK" and speed > 5.0 and sin_v <= sin_kick:
-            phase = "PROGRADE"
-        pitch = (
-            90.0
-            if phase == "VERTICAL"
-            else (
-                90.0 - args.kick
-                if phase == "KICK"
-                else math.degrees(math.asin(max(-1.0, min(1.0, sin_v))))
+    last_press, launch_alt = t0, flight.mean_altitude
+    lifted, meco = False, False
+    expected_parts = len(vessel.parts.all)
+    ctrl_bad_since = spin_since = None
+    max_g_seen = 0.0
+
+    def fail(code: str, why: str) -> None:
+        nonlocal verdict, detail
+        if verdict is None:
+            verdict, detail = code, why
+            events.append((sc.ut - t0, f"{code}: {why}"))
+
+    try:
+        while verdict is None:
+            now = sc.ut
+            elapsed = now - t0
+            alt = flight.mean_altitude
+            vel = flight.velocity  # airspeed vector in Kerbin's rotating frame
+            speed = v_norm(vel)
+            up = v_unit(vessel.position(ref))
+            sin_v = v_dot(vel, up) / speed if speed > 1.0 else 1.0
+            lifted = lifted or alt > launch_alt + 30.0
+            if phase == "VERTICAL" and alt >= turn_start:
+                phase = "KICK"
+                events.append((elapsed, "GRAVITY_TURN"))
+            if phase == "KICK" and speed > 5.0 and sin_v <= sin_kick:
+                phase = "PROGRADE"
+            if phase == "VERTICAL":
+                pitch = 90.0
+            elif phase == "KICK":
+                pitch = 90.0 - kick
+            else:
+                pitch = math.degrees(math.asin(max(-1.0, min(1.0, sin_v))))
+            ap.target_pitch_and_heading(pitch, azimuth)
+
+            q = flight.dynamic_pressure
+            apo = vessel.orbit.apoapsis_altitude
+            if apo >= target_alt:
+                if not meco:
+                    events.append((elapsed, f"MECO Ap={apo / 1000:.1f} km"))
+                meco, throttle = True, 0.0
+            elif meco and alt < 70_000.0 and apo < target_alt - 500.0:
+                meco, throttle = False, 0.5  # drag ate the apoapsis: re-light
+            else:
+                throttle = 0.0 if meco else (max_q_throttle if q >= 10_000.0 else 1.0)
+            vessel.control.throttle = throttle
+
+            # Staging: burnout counts only after this stage produced thrust.
+            thrust_now = vessel.available_thrust
+            if thrust_now > 0.0:
+                if presses >= 2 and staged == 0:
+                    staged = 1
+                    model.attached = list(model.stages[:1])
+                    model.active_idx = 0
+                    events.append((elapsed, "UPPER STAGE LIT"))
+                seen_thrust = True
+            elif presses < 4 and (seen_thrust or (presses >= 2 and now - last_press > 1.5)):
+                before = len(vessel.parts.all)
+                vessel.control.activate_next_stage()
+                time.sleep(0.3)
+                expected_parts -= before - len(vessel.parts.all)
+                presses, seen_thrust, last_press = presses + 1, False, now
+                events.append((elapsed, f"STAGE press {presses}"))
+
+            # --- failure detectors
+            aoa = flight.angle_of_attack
+            g_now = g_flight.g_force
+            if lifted:
+                max_g_seen = max(max_g_seen, g_now)
+            axis = v_unit(vessel.direction(ref))
+            roll_rate = math.degrees(v_dot(vessel.angular_velocity(ref), axis))
+            n_now = len(vessel.parts.all)
+            if not lifted and elapsed > 20.0:
+                fail("ERR_LOW_TWR", "never left the pad")
+            elif lifted and q > 2_000.0 and abs(aoa) > 45.0:
+                fail("ERR_AERO_FLIP", f"AoA {aoa:.0f} deg at Q={q / 1000:.1f} kPa")
+            elif n_now < expected_parts:
+                lost = expected_parts - n_now
+                fail("ERR_CRASH", f"lost {lost} part(s) outside staging (breakup or overheat)")
+            elif lifted and alt < launch_alt + 30.0:
+                fail("ERR_CRASH", "hit the ground")
+            spin_since = (spin_since or now) if abs(roll_rate) > 40.0 else None
+            if spin_since is not None and now - spin_since > 1.0:
+                fail("ERR_ROLL_SPIN", f"roll rate {roll_rate:.0f} deg/s")
+            bad = thrust_now > 0.0 and phase != "VERTICAL" and ap.error > 10.0 and alt < 70_000.0
+            ctrl_bad_since = (ctrl_bad_since or now) if bad else None
+            if ctrl_bad_since is not None and now - ctrl_bad_since > 5.0:
+                fail("ERR_NO_CONTROL", f"autopilot error {ap.error:.0f} deg for 5 s")
+            if max_g is not None and lifted and g_now > max_g:
+                fail("ERR_G_LIMIT", f"G-load {g_now:.2f} g > {max_g} g")
+            if presses >= 4 and thrust_now <= 0.0 and vessel.orbit.periapsis_altitude < 70_000.0:
+                fail("ERR_DV_SHORT", f"out of propellant, Ap={apo / 1000:.1f} km")
+
+            mach = flight.mach
+            rho = flight.atmosphere_density
+            sim = sim_drag_newton(model, rho, speed, mach, aoa) if rho > 0 else 0.0
+            ksp_drag = v_norm(flight.drag)
+            log.append(
+                {
+                    "t": elapsed,
+                    "alt_m": alt,
+                    "speed_ms": speed,
+                    "mach": mach,
+                    "q_pa": q,
+                    "rho": rho,
+                    "aoa_deg": aoa,
+                    "roll_dps": roll_rate,
+                    "g_force": g_now,
+                    "throttle": throttle,
+                    "thrust_n": vessel.thrust,
+                    "mass_kg": vessel.mass,
+                    "apoapsis_m": apo,
+                    "phase": phase,
+                    "staged": staged,
+                    "ksp_drag_n": ksp_drag,
+                    "sim_drag_n": sim,
+                    "drag_ratio": ksp_drag / sim if sim > 0 else None,
+                }
             )
-        )
-        ap.target_pitch_and_heading(pitch, args.azimuth)
-        q = flight.dynamic_pressure
-        apo = vessel.orbit.apoapsis_altitude
-        vessel.control.throttle = (
-            0.0 if apo >= args.target_ap else (args.max_q_throttle if q >= 10_000.0 else 1.0)
-        )
-        thrust_now = vessel.available_thrust
-        if thrust_now > 0.0:
-            if presses >= 2 and staged == 0:
-                staged = 1  # upper stage lit: the booster is gone
-                model.attached = list(model.stages[:1])  # mirror the game: upper stage only
-                model.active_idx = 0
-            seen_thrust = True
-        elif presses < 4 and (seen_thrust or (presses >= 2 and sc.ut - last_press > 1.5)):
-            # Burnout -> stage. If decoupler and Terrier sit in separate stages in the VAB, a
-            # single press only decouples: press again (at most 3 presses after liftoff).
-            vessel.control.activate_next_stage()
-            presses += 1
-            seen_thrust = False
-            last_press = sc.ut
-        drag_vec = flight.drag
-        aoa = flight.angle_of_attack
-        mach = flight.mach
-        rho = flight.atmosphere_density
-        sim = sim_drag_newton(model, rho, speed, mach, aoa) if rho > 0 else 0.0
-        # Probe: KSP's simulate_aerodynamic_force_at at the real state should equal the measured
-        # aerodynamic force; if it does, the pad-based `aero` grid is trustworthy.
-        probe = flight.simulate_aerodynamic_force_at(
-            kerbin, vessel.position(ref), vel, vessel.rotation(ref)
-        )
-        measured = v_norm(flight.aerodynamic_force)
-        log.append(
-            {
-                "t": sc.ut - t0,
-                "alt_m": alt,
-                "speed_ms": speed,
-                "mach": mach,
-                "q_pa": q,
-                "rho": rho,
-                "static_pressure_pa": flight.static_pressure,
-                "aoa_deg": aoa,
-                "g_force": surf_flight.g_force,
-                "mass_kg": vessel.mass,
-                "thrust_n": vessel.thrust,
-                "apoapsis_m": apo,
-                "staged": staged,
-                "ksp_drag_n": v_norm(drag_vec),
-                "sim_drag_n": sim,
-                "phase": phase,
-                "drag_ratio": v_norm(drag_vec) / sim if sim > 0 else None,
-                "ksp_aero_force_n": measured,
-                "probe_aero_force_n": v_norm(probe),
-                "probe_ratio": v_norm(probe) / measured if measured > 1.0 else None,
-            }
-        )
-        lifted_off = lifted_off or alt > 200.0
-        elapsed = sc.ut - t0
-        if alt > 70_000.0:
-            break
-        if (lifted_off and alt < 50.0) or (not lifted_off and elapsed > 60.0) or elapsed > 900.0:
-            print("flight ended early: crashed, never lifted off, or timed out")
-            break
-        time.sleep(args.period)
-    vessel.control.throttle = 0.0
-    maxq = max(log, key=lambda r: r["q_pa"])
-    summary = {
+            if meco and alt > 70_000.0:
+                break  # coasting above the atmosphere: circularize
+            if elapsed > 900.0:
+                fail("ERR_CRASH", "timed out in the atmosphere")
+            time.sleep(period)
+        if verdict is None:
+            verdict, detail = circularize(sc, vessel, body, target_alt, events, t0)
+    except Exception as exc:  # noqa: BLE001 - a destroyed vessel invalidates every kRPC handle
+        if verdict is None:
+            verdict, detail = "ERR_CRASH", f"vessel destroyed ({type(exc).__name__})"
+    if max_g is not None and verdict == "ORBIT" and max_g_seen > max_g:
+        verdict, detail = "ERR_G_LIMIT", f"max G {max_g_seen:.2f} > {max_g}"
+    try:
+        vessel.control.throttle = 0.0
+        orbit = vessel.orbit
+        final = {
+            "pe_km": orbit.periapsis_altitude / 1000,
+            "ap_km": orbit.apoapsis_altitude / 1000,
+            "inc_deg": math.degrees(orbit.inclination),
+        }
+    except Exception:  # noqa: BLE001 - vessel gone
+        final = None
+    maxq = max(log, key=lambda r: r["q_pa"]) if log else {"q_pa": 0.0, "alt_m": 0.0}
+    return {
+        "craft": craft,
+        "verdict": verdict,
+        "detail": detail,
+        "events": events,
+        "final_orbit": final,
+        "max_g": max_g_seen,
         "max_q_pa": maxq["q_pa"],
         "max_q_alt_m": maxq["alt_m"],
-        "max_g": max(r["g_force"] for r in log),
         "drag_ratio": ratio_summary([r for r in log if r["q_pa"] > 1000.0], "drag_ratio"),
-        "probe_ratio": ratio_summary([r for r in log if r["q_pa"] > 1000.0], "probe_ratio"),
-        "samples": len(log),
+        "log": log,
     }
-    print("summary:", json.dumps(summary, indent=1))
-    print(
-        "saved",
-        save(
-            "flight",
-            {
-                "args": {k: v for k, v in vars(args).items() if k != "func"},
-                "log": log,
-                "summary": summary,
-            },
-        ),
-    )
+
+
+def circularize(sc, vessel, body, target_alt: float, events: list, t0: float) -> tuple[str, str]:
+    """Warp to apoapsis and burn prograde until the periapsis reaches the target."""
+    orbit = vessel.orbit
+    mu = body.gravitational_parameter
+    r_ap = orbit.apoapsis
+    v_ap = math.sqrt(mu * (2.0 / r_ap - 1.0 / orbit.semi_major_axis))
+    dv = math.sqrt(mu / r_ap) - v_ap
+    thrust = max(vessel.available_thrust, 1.0)
+    isp = max(vessel.vacuum_specific_impulse, 1.0)
+    burn = vessel.mass * isp * G0 / thrust * (1.0 - math.exp(-dv / (isp * G0)))
+    ap = vessel.auto_pilot
+    ap.reference_frame = vessel.orbital_reference_frame
+    ap.target_direction = (0.0, 1.0, 0.0)  # orbital prograde
+    start = sc.ut + orbit.time_to_apoapsis - burn / 2.0
+    events.append((sc.ut - t0, f"CIRCULARIZE dV={dv:.0f} m/s burn {burn:.0f} s"))
+    sc.warp_to(start - 10.0)
+    while sc.ut < start:
+        time.sleep(0.05)
+    while True:
+        pe, apo = orbit.periapsis_altitude, orbit.apoapsis_altitude
+        if pe >= min(target_alt, apo) - 300.0:
+            break
+        if vessel.available_thrust <= 0.0:
+            vessel.control.activate_next_stage()
+            time.sleep(0.5)
+            if vessel.available_thrust <= 0.0:
+                break
+        gap = min(target_alt, apo) - pe
+        vessel.control.throttle = 1.0 if gap > 5_000.0 else max(0.05, gap / 5_000.0)
+        time.sleep(0.05)
+    vessel.control.throttle = 0.0
+    pe, apo = orbit.periapsis_altitude, orbit.apoapsis_altitude
+    events.append((sc.ut - t0, f"ORBIT {pe / 1000:.1f} x {apo / 1000:.1f} km"))
+    if pe < 70_000.0:
+        return "ERR_DV_SHORT", f"ran dry circularizing: Pe={pe / 1000:.1f} km"
+    return "ORBIT", f"{pe / 1000:.1f} x {apo / 1000:.1f} km"
+
+
+def _fleet() -> dict:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_fleet import FLEET
+
+    return FLEET
+
+
+def cmd_fly(args: argparse.Namespace) -> None:
+    conn = connect()
+    _desc, rocket, plan, mission, expected = _fleet()[args.craft]
+    result = run_flight(conn.space_center, args.craft, rocket, plan, mission, args.period)
+    print(f"{args.craft}: {result['verdict']} ({result['detail']}); expected {expected or 'ORBIT'}")
+    print("saved", save("flight", result))
+
+
+def cmd_fleet(args: argparse.Namespace) -> None:
+    conn = connect()
+    fleet = _fleet()
+    names = args.only or list(fleet)
+    preds_path = REPO / "artifacts" / "ksp_craft" / "predictions.json"
+    preds = json.loads(preds_path.read_text(encoding="utf-8")) if preds_path.exists() else {}
+    results = []
+    for name in names:
+        desc, rocket, plan, mission, expected = fleet[name]
+        print(f"\n=== {name}: {desc}")
+        result = run_flight(conn.space_center, name, rocket, plan, mission, args.period)
+        sim = preds.get(name, {}).get("sim_verdict", expected or "ORBIT")
+        result["sim_verdict"] = sim
+        result["match"] = result["verdict"] == sim
+        results.append(result)
+        print(
+            f"    game: {result['verdict']} ({result['detail']})  sim: {sim}  "
+            f"{'MATCH' if result['match'] else 'MISMATCH'}  maxG={result['max_g']:.2f}"
+        )
+    print(f"\n{'craft':16s} {'game':16s} {'sim':16s} {'max G':>6} {'max Q kPa':>9}  drag ratio")
+    for r in results:
+        dr = r["drag_ratio"].get("median") if r["drag_ratio"] else None
+        print(
+            f"{r['craft']:16s} {r['verdict']:16s} {r['sim_verdict']:16s} {r['max_g']:6.2f} "
+            f"{r['max_q_pa'] / 1000:9.1f}  {dr if dr is None else round(dr, 3)}"
+        )
+    print(f"\n{sum(r['match'] for r in results)}/{len(results)} verdicts match the simulator")
+    print("saved", save("fleet", {"results": results}))
 
 
 def main() -> None:
@@ -415,14 +565,14 @@ def main() -> None:
     )
     b.add_argument("--aoas", type=float, nargs="+", default=[0.0, 5.0, 10.0, 20.0])
     b.set_defaults(func=cmd_aero)
-    c = sub.add_parser("fly")
-    c.add_argument("--azimuth", type=float, default=90.0)
-    c.add_argument("--turn-start", type=float, default=1000.0)
-    c.add_argument("--kick", type=float, default=16.0)
-    c.add_argument("--max-q-throttle", type=float, default=0.75)
-    c.add_argument("--target-ap", type=float, default=85_000.0)
-    c.add_argument("--period", type=float, default=0.25, help="real seconds between samples")
+    c = sub.add_parser("fly", help="launch one fleet craft and fly its plan")
+    c.add_argument("--craft", default="KSPSIM_REF")
+    c.add_argument("--period", type=float, default=0.1, help="real seconds between samples")
     c.set_defaults(func=cmd_fly)
+    d = sub.add_parser("fleet", help="fly every test craft and compare with the simulator")
+    d.add_argument("--only", nargs="+", help="subset of craft names")
+    d.add_argument("--period", type=float, default=0.1, help="real seconds between samples")
+    d.set_defaults(func=cmd_fleet)
     args = ap.parse_args()
     args.func(args)
 

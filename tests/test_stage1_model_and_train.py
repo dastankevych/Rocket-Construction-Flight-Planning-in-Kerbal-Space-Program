@@ -198,3 +198,44 @@ def test_memmap_dataset_cosine_lr_and_checkpoint_roundtrip(tmp_path: Path, token
     assert loaded["step"] == 5
     assert loaded["val_loss"] == pytest.approx(4.2)
     assert json.dumps(loaded["model_config"])
+
+
+def test_optimizer_step_preserves_exact_passports(tokenizer) -> None:
+    cfg = RocketModelConfig(
+        vocab_size=tokenizer.get_vocab_size(),
+        d_model=768,
+        num_layers=8,
+        num_heads=12,
+        d_head=64,
+        d_ff=1024,
+        max_seq_len=64,
+    )
+    model = RocketTransformer(cfg, tokenizer=tokenizer)
+    model.train()
+
+    passport_before = model.embed_tokens.weight[:, PASSPORT_START_DIM:PASSPORT_END_DIM].detach().clone()
+    trainable_before = model.embed_tokens.weight[:, :PASSPORT_START_DIM].detach().clone()
+
+    opt = build_optimizer(model, learning_rate=1e-2, weight_decay=0.1)
+    probe_text = "<s> DECOUPLER + TANK_FLT800 + ENG_SWIVEL + FINS_BASIC + SYM_X4 [CALC] </s>"
+    ids = torch.tensor([tokenizer.encode(probe_text).ids], dtype=torch.long)
+
+    for _ in range(5):
+        opt.zero_grad(set_to_none=True)
+        loss = model(input_ids=ids, labels=ids)["loss"]
+        loss.backward()
+        opt.step()
+
+    passport_after = model.embed_tokens.weight[:, PASSPORT_START_DIM:PASSPORT_END_DIM].detach()
+    trainable_after = model.embed_tokens.weight[:, :PASSPORT_START_DIM].detach()
+    assert torch.equal(passport_after, passport_before)
+    assert not torch.equal(trainable_after, trainable_before)
+
+    model.eval()
+    calc_pos = ids[0].tolist().index(tokenizer.token_to_id("[CALC]"))
+    with torch.no_grad():
+        calc_slice = model(input_ids=ids)["hidden_states"][0, calc_pos, CALC_OUT_START_DIM:PASSPORT_END_DIM]
+    expected = parse_stage_tokens(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"])
+    assert calc_slice[0].item() * PASSPORT_SCALES["twr"] == pytest.approx(expected.twr_asl, abs=1e-3)
+    assert calc_slice[1].item() * PASSPORT_SCALES["dv_vac"] == pytest.approx(expected.dv_vac, abs=0.5)
+    assert calc_slice[2].item() * PASSPORT_SCALES["g_max"] == pytest.approx(expected.g_max, abs=1e-3)

@@ -91,15 +91,21 @@ def build_optimizer(
     learning_rate: float,
     weight_decay: float,
 ) -> torch.optim.AdamW:
-    """Create AdamW over trainable parameters only (excluding frozen Floors 5 & 6)."""
+    """Create AdamW over trainable parameters only (excluding frozen Floors 5 & 6).
+
+    Exempts `embed_tokens.weight` (shared with `lm_head.weight`) from weight decay so
+    decoupled AdamW decay never shrinks the frozen passport columns (dims 752..767).
+    """
     decay_params: list[torch.nn.Parameter] = []
     no_decay_params: list[torch.nn.Parameter] = []
+    embed_id = id(model.embed_tokens.weight)
     seen: set[int] = set()
     for param in model.parameters():
-        if not param.requires_grad or id(param) in seen:
+        pid = id(param)
+        if not param.requires_grad or pid in seen:
             continue
-        seen.add(id(param))
-        if param.ndim >= 2:
+        seen.add(pid)
+        if param.ndim >= 2 and pid != embed_id:
             decay_params.append(param)
         else:
             no_decay_params.append(param)

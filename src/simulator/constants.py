@@ -36,6 +36,68 @@ ERROR_CODES: tuple[str, ...] = (
     "ERR_BUDGET",
 )
 
+# Extra outcome codes emitted by kerbin_sim.py that are NOT yet atomic tokenizer tokens.
+# They are kept out of ERROR_CODES on purpose: ERROR_CODES feeds the trained 8K tokenizer and
+# `verify_tokenizer` would reject any tokenizer trained before they existed. Append them to
+# ERROR_CODES (at the end, never reordering) the next time the tokenizer is retrained.
+SIM_EXTRA_ERROR_CODES: tuple[str, ...] = (
+    "ERR_CRASH",           # Impacted terrain / suborbital with propellant left unused
+    "ERR_ALT_MISMATCH",    # Stable orbit reached, but Ap/Pe outside the milestone tolerance
+    "ERR_MASS_LIMIT",      # Launch mass above constraints.max_start_mass_t
+    "ERR_INVALID_DESIGN",  # Unknown/forbidden part, missing payload, malformed rocket or plan
+)
+SIM_ERROR_CODES: tuple[str, ...] = (*ERROR_CODES, *SIM_EXTRA_ERROR_CODES)
+
+# Launch site: Kerbal Space Center launchpad (KSP stock values).
+KSC_LAUNCH_SITE: dict[str, float] = {
+    "LATITUDE_DEG": -0.0972,       # KSC launchpad latitude, deg
+    "ALTITUDE_M": 70.0,            # Launchpad altitude above sea level, m
+}
+
+# kerbin_sim.py model & calibration parameters (mirrored in docs/08 section 4).
+# Values marked "calib" are first-guess calibration knobs to be refined against kRPC/MechJeb logs.
+SIM_PARAMS: dict[str, float] = {
+    # --- Integration ---
+    "DT_S": 0.2,                         # RK4 step for powered/atmospheric flight, s
+    "MAX_FLIGHT_TIME_S": 3_600.0,        # Hard cap on simulated mission time, s
+    "TELEMETRY_INTERVAL_S": 5.0,         # Dense telemetry sampling period in active phases, s
+    # --- Aerodynamics ---
+    "SPEED_OF_SOUND_MS": 340.3,          # Isothermal atmosphere (288.15 K) implied by RHO_0
+    "DRAG_CD_BASE": 0.50,                # calib: blunt 1.25m/2.5m stack drag coefficient
+    "NOSECONE_DRAG_FACTOR": 0.65,        # NOSECONE_AERO: -35% drag coefficient (docs/08 2.4)
+    "DEFAULT_STACK_AREA_M2": 1.2,        # Frontal area when no tank defines it (1.25m payload)
+    "FIN_DRAG_AREA_M2": 0.02,            # calib: extra frontal drag area per Basic Fin
+    "CN_ALPHA_PER_RAD": 2.0,             # Slender-body normal-force slope (per radian of AoA)
+    # --- Guidance (MechJeb/kRPC-like autopilot) ---
+    "MAX_Q_ZONE_PA": 10_000.0,           # calib: q above which max_q_throttle_pct applies, Pa
+    "SLEW_RATE_DPS": 5.0,                # calib: slew rate with gimbal/REACTION_WHEEL, deg/s
+    "POD_SAS_SLEW_DPS": 2.0,             # calib: slow unpowered slew from the pod/probe-core wheel
+    "PROGRADE_BLEND_START_M": 30_000.0,  # Below: track surface prograde
+    "PROGRADE_BLEND_END_M": 50_000.0,    # Above: track orbital prograde (linear blend in between)
+    "AP_FINE_BAND_M": 3_000.0,           # Throttle taper over the last metres before target Ap
+    "AP_RESUME_MARGIN_M": 500.0,         # Re-light in air if drag drops Ap this far below target
+    "BURN_TAPER_S": 2.0,                 # Circularization throttles down for the last ~2 s of dV
+    "BURN_ALIGN_DEG": 5.0,               # No ignition until the nose is this close to the node
+    "BURN_VECTOR_MAX_SWING_DEG": 45.0,   # End the burn if the remaining-dV vector swings this far
+    "TRIM_MIN_SPLIT_M": 1_000.0,         # Ap-Pe split after the node burn that triggers a trim burn
+    "TRIM_MAX_DV_MS": 100.0,             # Trim is a touch-up only: skipped if it would cost more
+    "MIN_FINE_THROTTLE": 0.05,           # Lowest throttle used by the fine-targeting taper
+    # --- 3D stability & control ---
+    "AERO_LEVER_RATIO": 3.0,             # calib: CoP lever / gimbal lever for a finless stack
+    "STABLE_FLIP_Q_SIN_ALPHA_PA": 4_000.0,  # calib: q*sin(AoA) a finned (stable) rocket survives
+    "FLIP_MIN_Q_PA": 2_000.0,            # calib: below this q (~30 km+) stacks drift, never tumble
+    "REACTION_WHEEL_TORQUE_KNM": 5.0,    # Small Inline Reaction Wheel torque (KSP stock), kN*m
+    "COMMAND_POD_TORQUE_KNM": 1.0,       # calib: built-in pod wheel (holds, cannot steer)
+    "CONTROL_LEVER_M": 4.0,              # calib: lever converting wheel torque into side force, m
+    "NO_CONTROL_MAX_ERR_DEG": 10.0,      # Attitude error in air w/o authority -> ERR_NO_CONTROL
+    "ROLL_DISTURB_DPS2_PER_KPA_FIN": 0.75,  # calib: roll accel per kPa of q per asymmetric fin
+    "ROLL_SPIN_LIMIT_DPS": 40.0,         # Roll rate that counts as an uncontrollable spin
+    # --- Milestone tolerances (defaults; a milestone may override them) ---
+    "ALT_TOL_MIN_M": 2_000.0,            # Ap/Pe tolerance: max(ALT_TOL_MIN_M, ALT_TOL_FRAC * alt)
+    "ALT_TOL_FRAC": 0.03,
+    "INC_TOL_DEG": 1.0,                  # Orbit inclination tolerance, deg
+}
+
 # Atomic structural and reasoning special tokens for the 8K BPE tokenizer.
 STRUCTURAL_SPECIAL_TOKENS: tuple[str, ...] = (
     "<pad>",

@@ -1,0 +1,453 @@
+"""Tests for the kerbin_sim 3D flight simulator (roadmap stage A, AGENTS.md section 3).
+
+The reference rocket is the docs/00 + docs/04 example (FL-T400 + Terrier over FL-T800 + Swivel +
+4 fins, 1.2 t payload, 85 km / 10 deg orbit). Its plan uses a KSP 1.x-realistic gravity turn
+(1 km, 16 deg kick): the docs' 7.5 km / 9 deg turn is far too late for KSP 1.x aerodynamics and
+correctly runs out of delta-v (see `test_docs_late_gravity_turn_is_too_steep`).
+Every sabotaged variant below was checked to fail with exactly its intended error code.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from pathlib import Path
+
+import pytest
+
+from simulator.atmosphere import density, mach_drag_multiplier, pressure_atm
+from simulator.constants import (
+    ERROR_CODES,
+    KERBIN_CONSTANTS,
+    KSC_LAUNCH_SITE,
+    SIM_ERROR_CODES,
+    SIM_EXTRA_ERROR_CODES,
+    SIM_PARAMS,
+)
+from simulator.kerbin_sim import format_flight_log, simulate_mission
+from simulator.mission import DesignError, parse_mission
+from simulator.orbit import (
+    MU,
+    R_KERBIN,
+    circular_speed,
+    launch_azimuth_for_inclination,
+    orbital_elements,
+    propagate_kepler,
+    time_to_apoapsis,
+    v_dot,
+    v_norm,
+)
+from simulator.parts import get_part_spec
+from simulator.vehicle import EngineGroup, Vehicle
+
+# --------------------------------------------------------------------------- fixtures
+STAGE2 = ["PAYLOAD_1.2T", "TANK_FLT400", "ENG_TERRIER"]
+STAGE1 = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"]
+
+MISSION = {
+    "payload": {"mass_t": 1.2, "crew": 1},
+    "milestones": [{"type": "ORBIT", "body": "KERBIN", "alt_km": 85, "inc_deg": 10.0}],
+    "constraints": {"max_budget": 12000, "max_start_mass_t": 24.0, "max_g": 3.5},
+}
+PLAN = {
+    "launch_azimuth_deg": 80,  # docs formula: asin(cos(10 deg)) -- an inertial azimuth
+    "gravity_turn_start_m": 1000,
+    "initial_pitch_deg": 16,
+    "max_q_throttle_pct": 75,
+    "milestone_burns": [
+        {
+            "milestone_idx": 0,
+            "trigger": "AT_APOAPSIS",
+            "attitude": "PROGRADE",
+            "throttle_pct": 100,
+            "action": "CIRCULARIZE",
+            "target_pe_km": 85,
+        }
+    ],
+}
+
+
+def rocket(stage1: list[str] = STAGE1, stage2: list[str] = STAGE2) -> dict:
+    return {
+        "stages_top_down": [
+            {"stage": 2, "role": "orbital_insertion", "parts": list(stage2)},
+            {"stage": 1, "role": "booster_ascent", "parts": list(stage1)},
+        ]
+    }
+
+
+def mission(**overrides) -> dict:
+    m = copy.deepcopy(MISSION)
+    for key, val in overrides.items():
+        if key in ("max_g", "max_budget", "max_start_mass_t"):
+            if val is None:
+                m["constraints"].pop(key, None)
+            else:
+                m["constraints"][key] = val
+        elif key in ("alt_km", "inc_deg"):
+            m["milestones"][0][key] = val
+        elif key == "available_parts":
+            m["available_parts"] = val
+        else:
+            raise KeyError(key)
+    return m
+
+
+def plan(**overrides) -> dict:
+    p = copy.deepcopy(PLAN)
+    p.update(overrides)
+    return p
+
+
+@pytest.fixture(scope="module")
+def reference_result():
+    return simulate_mission(MISSION, rocket(), PLAN)
+
+
+# ----------------------------------------------------------------- physics building blocks
+def test_circular_orbit_elements_match_reference_constant() -> None:
+    r = (R_KERBIN + 80_000.0, 0.0, 0.0)
+    v_circ = circular_speed(R_KERBIN + 80_000.0)
+    assert v_circ == pytest.approx(KERBIN_CONSTANTS["ORBIT_VEL_80K_MS"], abs=0.1)
+    el = orbital_elements(r, (0.0, v_circ, 0.0))
+    assert el.ecc == pytest.approx(0.0, abs=1e-9)
+    assert el.ap_alt_m == pytest.approx(80_000.0, abs=1.0)
+    assert el.pe_alt_m == pytest.approx(80_000.0, abs=1.0)
+    assert el.inc_deg == pytest.approx(0.0, abs=1e-9)
+    assert el.is_stable()
+
+
+def test_kepler_propagation_closes_orbit_and_finds_apoapsis() -> None:
+    r0 = (R_KERBIN + 75_000.0, 0.0, 0.0)
+    v0 = (0.0, 2_350.0, 300.0)  # inclined ellipse
+    el = orbital_elements(r0, v0)
+    r1, v1 = propagate_kepler(r0, v0, el.period_s)
+    assert v_norm((r1[0] - r0[0], r1[1] - r0[1], r1[2] - r0[2])) < 1.0
+    assert v_norm((v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2])) < 1e-3
+
+    t_ap = time_to_apoapsis(r0, v0)
+    r_ap, v_ap = propagate_kepler(r0, v0, t_ap)
+    assert v_norm(r_ap) - R_KERBIN == pytest.approx(el.ap_alt_m, abs=1.0)
+    assert abs(v_dot(r_ap, v_ap)) / (v_norm(r_ap) * v_norm(v_ap)) < 1e-6  # flight-path angle 0
+    # Energy is conserved by the analytic warp.
+    energy = lambda r, v: 0.5 * v_dot(v, v) - MU / v_norm(r)
+    assert energy(r_ap, v_ap) == pytest.approx(energy(r0, v0), rel=1e-9)
+
+
+def test_atmosphere_follows_reference_model() -> None:
+    assert density(0.0) == pytest.approx(KERBIN_CONSTANTS["RHO_0"])
+    assert density(5_600.0) == pytest.approx(KERBIN_CONSTANTS["RHO_0"] / math.e)
+    assert density(70_000.0) == 0.0
+    assert pressure_atm(0.0) == pytest.approx(1.0)
+    assert pressure_atm(80_000.0) == 0.0
+    # Transonic drag rise, settling back down at hypersonic speeds.
+    assert mach_drag_multiplier(0.5) == pytest.approx(1.0)
+    assert mach_drag_multiplier(1.1) > 1.5
+    assert mach_drag_multiplier(5.0) < mach_drag_multiplier(1.1)
+
+
+@pytest.mark.parametrize(
+    ("inc", "expected"),
+    [(10.0, 80.0), (45.0, 45.0), (90.0, 0.0), (0.0, 90.0), (170.0, 280.0)],
+)
+def test_launch_azimuth_follows_docs_formula(inc: float, expected: float) -> None:
+    assert launch_azimuth_for_inclination(inc) == pytest.approx(expected, abs=0.05)
+
+
+def test_engine_model_matches_catalog_at_sea_level_and_vacuum() -> None:
+    for token in ("ENG_SWIVEL", "ENG_TERRIER", "ENG_RELIANT", "SRB_HAMMER"):
+        spec = get_part_spec(token)
+        group = EngineGroup(spec, 2)
+        assert group.thrust(1.0) == pytest.approx(2 * spec.thrust_asl, rel=2e-3)
+        assert group.thrust(0.0) == pytest.approx(2 * spec.thrust_vac, rel=1e-9)
+
+
+def test_srb_ignores_throttle_but_liquid_engine_obeys_it() -> None:
+    v = Vehicle.from_rocket_json(
+        rocket(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "SRB_HAMMER", "SYM_X2"])
+    )
+    full, *_ = v.propulsion(1.0, 1.0)
+    cut, _, liq_mdot, srb_mdots = v.propulsion(1.0, 0.0)
+    assert liq_mdot == 0.0
+    assert cut == pytest.approx(2 * get_part_spec("SRB_HAMMER").thrust_asl, rel=2e-3)
+    assert full > cut
+    assert all(m > 0.0 for m in srb_mdots)
+
+
+def test_staging_drops_spent_stage_only_with_decoupler() -> None:
+    with_dec = Vehicle.from_rocket_json(rocket())
+    no_dec = Vehicle.from_rocket_json(rocket(["TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"]))
+    for v in (with_dec, no_dec):
+        _, _, liq, srb = v.propulsion(1.0, 1.0)
+        v.burn(v.time_to_flameout(liq, srb), liq, srb)
+        events = v.stage_if_spent()
+        assert len(events) == 1 and v.active_stage_number == 2
+    assert with_dec.mass_t == pytest.approx(3.95)  # booster jettisoned
+    assert no_dec.mass_t == pytest.approx(3.95 + 0.5 + 1.5 + 0.04)  # empty tank+engine+fins kept
+
+
+# --------------------------------------------------------------------- reference flight
+def test_reference_rocket_reaches_85km_orbit(reference_result) -> None:
+    res = reference_result
+    assert res.success, res.error_detail
+    assert res.status == "ORBIT" and res.error_code is None and res.violations == ()
+    assert res.orbit.ap_alt_m == pytest.approx(85_000.0, abs=1_500.0)
+    assert res.orbit.pe_alt_m == pytest.approx(85_000.0, abs=1_500.0)
+    assert res.orbit.inc_deg == pytest.approx(10.0, abs=0.2)
+    assert res.max_g < 3.5
+    assert res.reached_space
+    assert res.launch_twr == pytest.approx(1.7, abs=0.05)
+    assert res.cost == 3190 and res.start_mass_t == pytest.approx(10.04)
+    kinds = [e.kind for e in res.events]
+    for kind in (
+        "LIFTOFF",
+        "GRAVITY_TURN",
+        "MAX_Q",
+        "STAGE_SEP",
+        "MECO",
+        "ATMO_EXIT",
+        "TIME_WARP",
+        "BURN_START",
+        "ORBIT",
+    ):
+        assert kind in kinds, kind
+    assert 10_000.0 < res.max_q_pa < 30_000.0
+
+
+def test_reference_flight_log_is_event_driven(reference_result) -> None:
+    log = format_flight_log(reference_result)
+    assert "[TIME WARP]" in log and "[STAGE_SEP]" in log and "[MECO]" in log
+    assert log.strip().endswith("STATUS: ORBIT_SUCCESS.")
+    # Dense telemetry during powered flight, but the vacuum coast is a single warp line.
+    assert 20 < len(reference_result.telemetry) < 120
+
+
+def test_simulation_is_deterministic(reference_result) -> None:
+    again = simulate_mission(MISSION, rocket(), PLAN)
+    assert again.orbit == reference_result.orbit
+    assert again.flight_time_s == reference_result.flight_time_s
+
+
+def test_result_is_stable_under_smaller_time_step(reference_result) -> None:
+    fine = simulate_mission(MISSION, rocket(), PLAN, dt=0.1)
+    assert fine.success
+    assert fine.orbit.ap_alt_m == pytest.approx(reference_result.orbit.ap_alt_m, abs=1_000.0)
+    assert fine.orbit.inc_deg == pytest.approx(reference_result.orbit.inc_deg, abs=0.1)
+
+
+@pytest.mark.parametrize("inc", [45.0, 90.0])
+def test_docs_azimuth_formula_hits_any_inclination(inc: float) -> None:
+    res = simulate_mission(
+        mission(inc_deg=inc), rocket(), plan(launch_azimuth_deg=launch_azimuth_for_inclination(inc))
+    )
+    assert res.success, res.error_detail
+    assert res.orbit.inc_deg == pytest.approx(inc, abs=0.2)
+
+
+def test_higher_orbit_target_is_reached() -> None:
+    res = simulate_mission(
+        mission(alt_km=150),
+        rocket(),
+        plan(milestone_burns=[{"milestone_idx": 0, "action": "CIRCULARIZE"}]),
+    )
+    assert res.success, res.error_detail
+    assert res.orbit.pe_alt_m == pytest.approx(150_000.0, abs=1_500.0)
+
+
+def test_finless_rocket_survives_a_gentle_low_q_turn() -> None:
+    # Realism check: fins are not magic -- an early, gentle kick keeps q*AoA low enough.
+    res = simulate_mission(
+        MISSION,
+        rocket(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL"]),
+        plan(gravity_turn_start_m=500, initial_pitch_deg=10),
+    )
+    assert res.success, res.error_detail
+
+
+# ------------------------------------------------------------ sabotaged designs (ERR_*)
+def test_missing_fins_flip_during_pitch_kick() -> None:
+    res = simulate_mission(MISSION, rocket(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL"]), PLAN)
+    assert res.error_code == "ERR_AERO_FLIP"
+    assert res.status == "FAILED" and not res.reached_space
+
+
+@pytest.mark.parametrize("fins", [["FINS_BASIC"], ["FINS_BASIC", "SYM_X2"]])
+def test_asymmetric_fins_cause_roll_spin(fins: list[str]) -> None:
+    res = simulate_mission(MISSION, rocket(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", *fins]), PLAN)
+    assert res.error_code == "ERR_ROLL_SPIN"
+
+
+def test_three_symmetric_fins_are_enough() -> None:
+    res = simulate_mission(
+        MISSION, rocket(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X3"]), PLAN
+    )
+    assert res.success, res.error_detail
+
+
+def test_reaction_wheel_damps_roll_from_asymmetric_fins() -> None:
+    res = simulate_mission(
+        MISSION,
+        rocket(
+            ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X2", "REACTION_WHEEL"]
+        ),
+        PLAN,
+    )
+    assert res.error_code != "ERR_ROLL_SPIN"  # two fins still give no pitch stability -> flip
+    assert res.error_code == "ERR_AERO_FLIP"
+
+
+def test_srb_boosters_break_low_g_limit_where_liquid_rocket_passes() -> None:
+    low_g = mission(max_g=3.0)
+    assert simulate_mission(low_g, rocket(), PLAN).success
+    srb = rocket(
+        ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "SRB_HAMMER", "SYM_X2", "FINS_BASIC", "SYM_X4"]
+    )
+    res = simulate_mission(low_g, srb, PLAN)
+    assert res.error_code == "ERR_G_LIMIT" and "ERR_G_LIMIT" in res.violations
+    assert res.max_g > 3.0
+
+
+@pytest.mark.parametrize("target_inc", [10.0, 45.0])
+def test_wrong_azimuth_misses_inclination(target_inc: float) -> None:
+    res = simulate_mission(mission(inc_deg=target_inc), rocket(), plan(launch_azimuth_deg=90))
+    assert res.status == "ORBIT_MISMATCH"
+    assert res.error_code == "ERR_INC_MISMATCH"
+    assert res.orbit.is_stable() and res.orbit.inc_deg < 1.0
+
+
+def test_engine_without_gimbal_and_no_wheel_has_no_control() -> None:
+    reliant = ["DECOUPLER", "TANK_FLT800", "ENG_RELIANT", "FINS_BASIC", "SYM_X4"]
+    assert simulate_mission(MISSION, rocket(reliant), PLAN).error_code == "ERR_NO_CONTROL"
+    res = simulate_mission(MISSION, rocket([*reliant, "REACTION_WHEEL"]), PLAN)
+    assert res.success, res.error_detail
+
+
+def test_underpowered_booster_cannot_leave_pad() -> None:
+    res = simulate_mission(
+        MISSION, rocket(["DECOUPLER", "TANK_FLT800", "ENG_TERRIER", "FINS_BASIC", "SYM_X4"]), PLAN
+    )
+    assert res.error_code == "ERR_LOW_TWR"
+    assert res.launch_twr < 1.0 and res.flight_time_s == 0.0
+
+
+def test_small_upper_stage_runs_out_of_delta_v() -> None:
+    res = simulate_mission(
+        mission(max_g=None), rocket(stage2=["PAYLOAD_1.2T", "TANK_FLT100", "ENG_TERRIER"]), PLAN
+    )
+    assert res.error_code == "ERR_DV_SHORT"
+    assert res.dv_remaining_vac_ms == 0.0
+
+
+def test_missing_decoupler_drags_dead_stage_and_fails() -> None:
+    res = simulate_mission(
+        MISSION, rocket(["TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"]), PLAN
+    )
+    assert "STAGE_NO_SEP" in [e.kind for e in res.events]
+    assert res.error_code == "ERR_DV_SHORT"
+
+
+def test_plan_without_circularization_ends_suborbital() -> None:
+    res = simulate_mission(MISSION, rocket(), plan(milestone_burns=[]))
+    assert res.error_code == "ERR_CRASH"
+    assert not res.orbit.is_stable()
+
+
+def test_docs_late_gravity_turn_is_too_steep() -> None:
+    # 9 deg at 7.5 km leaves the stack near-vertical: realistic KSP 1.x outcome is running dry.
+    res = simulate_mission(MISSION, rocket(), plan(gravity_turn_start_m=7500, initial_pitch_deg=9))
+    assert res.error_code == "ERR_DV_SHORT"
+
+
+# ------------------------------------------------------------ constraints & validation
+def test_budget_and_mass_violations_are_reported_but_flight_still_flown() -> None:
+    res = simulate_mission(mission(max_budget=3000, max_start_mass_t=8.0), rocket(), PLAN)
+    assert not res.success
+    assert res.error_code == "ERR_BUDGET"
+    assert set(res.violations) == {"ERR_BUDGET", "ERR_MASS_LIMIT"}
+    assert res.status == "ORBIT" and res.orbit.is_stable()
+
+
+@pytest.mark.parametrize(
+    ("m", "r", "p"),
+    [
+        (
+            mission(
+                available_parts=[
+                    "TANK_FLT400",
+                    "TANK_FLT800",
+                    "ENG_TERRIER",
+                    "FINS_BASIC",
+                    "DECOUPLER",
+                ]
+            ),
+            rocket(),
+            PLAN,
+        ),
+        (MISSION, rocket(stage2=["PAYLOAD_1.2T", "TANK_FLT400", "ENG_WARP_DRIVE"]), PLAN),
+        (MISSION, rocket(stage2=["TANK_FLT400", "ENG_TERRIER"]), PLAN),  # payload missing
+        (
+            MISSION,
+            rocket(stage2=["PAYLOAD_2.0T", "TANK_FLT400", "ENG_TERRIER"]),
+            PLAN,
+        ),  # wrong payload
+        (
+            MISSION,
+            rocket(stage1=["PAYLOAD_1.2T", *STAGE1], stage2=["TANK_FLT400", "ENG_TERRIER"]),
+            PLAN,
+        ),
+        (MISSION, rocket(stage1=["SYM_X4", *STAGE1]), PLAN),  # dangling SYM
+        (MISSION, rocket(), {k: v for k, v in PLAN.items() if k != "launch_azimuth_deg"}),
+        (MISSION, rocket(), plan(milestone_burns=[{"milestone_idx": 3, "action": "CIRCULARIZE"}])),
+        (MISSION, {"stages_top_down": []}, PLAN),
+    ],
+)
+def test_invalid_designs_return_invalid_result(m, r, p) -> None:
+    res = simulate_mission(m, r, p)
+    assert res.status == "INVALID" and res.error_code == "ERR_INVALID_DESIGN"
+    assert not res.success and res.error_detail
+
+
+def test_malformed_mission_is_a_programming_error() -> None:
+    with pytest.raises(ValueError):
+        parse_mission({"payload": {"mass_t": 1.0}, "milestones": [{"type": "ORBIT", "alt_km": 50}]})
+    with pytest.raises(ValueError):
+        parse_mission({"payload": {"mass_t": 1.0}, "milestones": []})
+    assert not issubclass(ValueError, DesignError)
+
+
+def test_sim_params_match_reference_doc() -> None:
+    """AGENTS.md invariant 2: every simulator number is mirrored in docs/08 section 4."""
+    doc = (
+        Path(__file__).resolve().parent.parent / "docs" / "08_PARTS_AND_CONSTANTS_REFERENCE.md"
+    ).read_text(encoding="utf-8")
+    table = doc[doc.index("### 4.3.") : doc.index("### 4.4.")]
+    documented: dict[str, float] = {}
+    for line in table.splitlines():
+        if not line.startswith("| `"):
+            continue
+        keys_col, values_col = line.split("|")[1:3]
+        keys = [k.strip().strip("`") for k in keys_col.split("/")]
+        values = [float(v.strip().strip("`").replace(" ", "")) for v in values_col.split("/")]
+        documented.update(zip(keys, values))
+    assert documented == {k: float(v) for k, v in SIM_PARAMS.items()}
+    assert (
+        f"`{KSC_LAUNCH_SITE['LATITUDE_DEG']}°`" in doc
+        and f"`{KSC_LAUNCH_SITE['ALTITUDE_M']:.0f} м`" in doc
+    )
+    for code in SIM_EXTRA_ERROR_CODES:
+        assert f"`{code}`" in doc
+
+
+def test_every_emitted_code_is_known() -> None:
+    assert set(ERROR_CODES) <= set(SIM_ERROR_CODES)
+    assert not set(SIM_EXTRA_ERROR_CODES) & set(ERROR_CODES)
+    cases = [
+        (MISSION, rocket(["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL"]), PLAN),
+        (MISSION, rocket(), plan(milestone_burns=[])),
+        (mission(inc_deg=45.0), rocket(), plan(launch_azimuth_deg=90)),
+    ]
+    for m, r, p in cases:
+        res = simulate_mission(m, r, p, record_telemetry=False)
+        assert res.error_code in SIM_ERROR_CODES
+        assert set(res.violations) <= set(SIM_ERROR_CODES)
+        assert res.telemetry == []

@@ -62,6 +62,33 @@ pytest
 
 ---
 
+## 3D-симулятор Кербина `kerbin_sim` (этап А)
+
+Чистый Python (без numpy), детерминированный, ~25 мс на полный полёт до орбиты. Физика и все параметры описаны в [docs/08, раздел 4](docs/08_PARTS_AND_CONSTANTS_REFERENCE.md).
+
+```python
+from simulator import simulate_mission, format_flight_log, launch_azimuth_for_inclination
+
+mission = {"payload": {"mass_t": 1.2}, "milestones": [{"type": "ORBIT", "body": "KERBIN", "alt_km": 85, "inc_deg": 10}],
+           "constraints": {"max_budget": 12000, "max_start_mass_t": 24.0, "max_g": 3.5}}
+rocket = {"stages_top_down": [
+    {"stage": 2, "parts": ["PAYLOAD_1.2T", "TANK_FLT400", "ENG_TERRIER"]},
+    {"stage": 1, "parts": ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"]},
+]}
+plan = {"launch_azimuth_deg": launch_azimuth_for_inclination(10),  # 80° — инерциальный азимут
+        "gravity_turn_start_m": 1000, "initial_pitch_deg": 16, "max_q_throttle_pct": 75,
+        "milestone_burns": [{"milestone_idx": 0, "trigger": "AT_APOAPSIS", "attitude": "PROGRADE",
+                             "action": "CIRCULARIZE", "target_pe_km": 85}]}
+
+result = simulate_mission(mission, rocket, plan)
+print(result.success, result.error_code, result.orbit)  # True None OrbitalElements(... ~84.5x84.7 km, inc 10.0°)
+print(format_flight_log(result))                       # event-driven лог для этапа Long Context
+```
+
+`SimResult` содержит `status` (`ORBIT` / `ORBIT_MISMATCH` / `FAILED` / `INVALID`), первый код ошибки `error_code`, все нарушения `violations`, итоговую орбиту, `max_g`, `max_q`, стоимость, стартовую массу, остаток `dV`, события и телеметрию. Тесты: `pytest tests/test_kerbin_sim.py`.
+
+---
+
 ## Сборка претрейн-датасета и запуск в датацентре (GPU Docker)
 
 ### 1. Локальная сборка среднего корпуса (~100–150 МБ) и упаковка в `uint16` `.bin`

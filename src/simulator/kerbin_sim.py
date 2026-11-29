@@ -1,0 +1,868 @@
+"""kerbin_sim: fast 3D launch-to-orbit simulator for Kerbin (KSP physics, pure Python).
+
+Flight model
+------------
+* 3D translational dynamics in the Kerbin-centred inertial frame, RK4, point-mass gravity,
+  rotating atmosphere (drag acts on surface-relative velocity, launch gets the 175 m/s spin).
+* KSP engine model (fixed mass flow, pressure-dependent Isp/thrust), SRBs, decoupler staging.
+* Drag F = q * Cd(Mach) * A with transonic drag rise, nosecone and fin effects.
+* Autopilot executes `<flight_plan>` like MechJeb's ascent guidance + node executor:
+  - vertical climb, pitch kick of `initial_pitch_deg` at `gravity_turn_start_m`;
+  - gravity turn: pitch follows prograde, heading steers into the plane whose inertial azimuth at
+    the pad is `launch_azimuth_deg` (so i = acos(cos(lat) * sin(az)); Kerbin's spin is absorbed);
+  - `max_q_throttle_pct` above MAX_Q_ZONE_PA, MECO on target apoapsis, re-light if drag eats it;
+  - analytic Kepler coast to apoapsis ("Time Warp"), then a circularization node centred on
+    apoapsis, flown closed-loop (KSP GetBurnVector), plus a small touch-up trim if needed.
+* 3D stability: rate-limited attitude, angle of attack vs gimbal / reaction-wheel authority
+  (ERR_AERO_FLIP), asymmetric-fin roll disturbance (ERR_ROLL_SPIN), missing control authority
+  (ERR_NO_CONTROL), proper-acceleration G-meter (ERR_G_LIMIT). A finless stack survives only
+  turns that keep q*AoA small; symmetric fins (x3+) on the bottom stage make it weathervane.
+* Known simplifications: no part geometry (CoM/CoP), no heating, no lift, single ORBIT milestone.
+
+Entry point: `simulate_mission(mission, rocket, flight_plan) -> SimResult`.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from simulator.atmosphere import density, mach_drag_multiplier
+from simulator.constants import KERBIN_CONSTANTS, KSC_LAUNCH_SITE, SIM_PARAMS
+from simulator.mission import (
+    DesignError,
+    FlightPlan,
+    Mission,
+    OrbitMilestone,
+    parse_flight_plan,
+    parse_mission,
+)
+from simulator.orbit import (
+    MU,
+    OMEGA_KERBIN,
+    R_KERBIN,
+    OrbitalElements,
+    Vec3,
+    angle_between_deg,
+    apoapsis_altitude,
+    circular_speed,
+    direction_from_pitch_heading,
+    launch_site_state,
+    local_frame,
+    orbital_elements,
+    pitch_heading_of,
+    propagate_kepler,
+    rotate_towards,
+    surface_velocity,
+    time_to_apoapsis,
+    v_add,
+    v_cross,
+    v_dot,
+    v_norm,
+    v_scale,
+    v_sub,
+    v_unit,
+)
+from simulator.parts import PAYLOAD_CATALOG
+from simulator.vehicle import G0, Vehicle
+
+ATM_HEIGHT = KERBIN_CONSTANTS["ATM_HEIGHT_M"]
+_RHO_0 = KERBIN_CONSTANTS["RHO_0"]
+_SCALE_H = KERBIN_CONSTANTS["SCALE_HEIGHT_M"]
+_A_SOUND = SIM_PARAMS["SPEED_OF_SOUND_MS"]
+_FLIP_MIN_Q_PA = SIM_PARAMS["FLIP_MIN_Q_PA"]
+
+
+# =============================================================================== results
+@dataclass(frozen=True)
+class FlightEvent:
+    t: float
+    kind: str
+    alt_m: float
+    message: str
+
+
+@dataclass(frozen=True)
+class TelemetrySample:
+    t: float
+    alt_m: float
+    srf_speed_ms: float
+    orb_speed_ms: float
+    pitch_deg: float
+    heading_deg: float
+    aoa_deg: float
+    roll_rate_dps: float
+    q_pa: float
+    g_load: float
+    throttle: float
+    mass_t: float
+    stage: int | None
+    ap_alt_m: float
+
+
+@dataclass
+class SimResult:
+    success: bool
+    status: str  # ORBIT | ORBIT_MISMATCH | FAILED | INVALID
+    error_code: str | None
+    error_detail: str = ""
+    violations: tuple[str, ...] = ()
+    orbit: OrbitalElements | None = None
+    reached_space: bool = False
+    max_alt_m: float = 0.0
+    max_q_pa: float = 0.0
+    max_q_alt_m: float = 0.0
+    max_g: float = 0.0
+    flight_time_s: float = 0.0
+    cost: int = 0
+    start_mass_t: float = 0.0
+    launch_twr: float = 0.0
+    dv_remaining_vac_ms: float = 0.0
+    events: list[FlightEvent] = field(default_factory=list)
+    telemetry: list[TelemetrySample] = field(default_factory=list)
+
+
+class _Abort(Exception):
+    """Internal: terminates the flight with an error code at the current state."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+# ============================================================================= dynamics
+def _accel(r: Vec3, v: Vec3, m: float, thrust: Vec3, cda: float) -> Vec3:
+    """Total acceleration (gravity + drag + thrust), m/s^2. Forces in kN, mass in t."""
+    rx, ry, rz = r
+    rn2 = rx * rx + ry * ry + rz * rz
+    rn = math.sqrt(rn2)
+    k = -MU / (rn2 * rn)
+    ax, ay, az = k * rx, k * ry, k * rz
+    alt = rn - R_KERBIN
+    if alt < ATM_HEIGHT and cda > 0.0:
+        rho = _RHO_0 if alt <= 0.0 else _RHO_0 * math.exp(-alt / _SCALE_H)
+        vsx = v[0] + OMEGA_KERBIN * ry
+        vsy = v[1] - OMEGA_KERBIN * rx
+        vsz = v[2]
+        sp = math.sqrt(vsx * vsx + vsy * vsy + vsz * vsz)
+        if sp > 0.0:
+            f = -0.5 * rho * sp * cda * mach_drag_multiplier(sp / _A_SOUND) / (1000.0 * m)
+            ax += f * vsx
+            ay += f * vsy
+            az += f * vsz
+    return (ax + thrust[0] / m, ay + thrust[1] / m, az + thrust[2] / m)
+
+
+def _rk4(
+    r: Vec3, v: Vec3, m0: float, mdot: float, thrust: Vec3, cda: float, h: float
+) -> tuple[Vec3, Vec3]:
+    hh = 0.5 * h
+    m_mid = m0 - mdot * hh
+    m_end = m0 - mdot * h
+    a1 = _accel(r, v, m0, thrust, cda)
+    r2 = (r[0] + v[0] * hh, r[1] + v[1] * hh, r[2] + v[2] * hh)
+    v2 = (v[0] + a1[0] * hh, v[1] + a1[1] * hh, v[2] + a1[2] * hh)
+    a2 = _accel(r2, v2, m_mid, thrust, cda)
+    r3 = (r[0] + v2[0] * hh, r[1] + v2[1] * hh, r[2] + v2[2] * hh)
+    v3 = (v[0] + a2[0] * hh, v[1] + a2[1] * hh, v[2] + a2[2] * hh)
+    a3 = _accel(r3, v3, m_mid, thrust, cda)
+    r4 = (r[0] + v3[0] * h, r[1] + v3[1] * h, r[2] + v3[2] * h)
+    v4 = (v[0] + a3[0] * h, v[1] + a3[1] * h, v[2] + a3[2] * h)
+    a4 = _accel(r4, v4, m_end, thrust, cda)
+    s = h / 6.0
+    r_new = tuple(r[i] + s * (v[i] + 2.0 * v2[i] + 2.0 * v3[i] + v4[i]) for i in range(3))
+    v_new = tuple(v[i] + s * (a1[i] + 2.0 * a2[i] + 2.0 * a3[i] + a4[i]) for i in range(3))
+    return r_new, v_new  # type: ignore[return-value]
+
+
+# ============================================================================== flight
+class _Flight:
+    """One flight: mutable state + phase logic. Use `simulate_mission` instead of this class."""
+
+    def __init__(
+        self, vehicle: Vehicle, plan: FlightPlan, mission: Mission, dt: float, record: bool
+    ) -> None:
+        self.veh = vehicle
+        self.plan = plan
+        self.mission = mission
+        self.milestone: OrbitMilestone = mission.milestones[0]
+        self.dt = dt
+        self.record = record
+        self.max_g_limit = mission.constraints.max_g
+        self.launch_twr = 0.0
+
+        self.r, self.v = launch_site_state()
+        self.t = 0.0
+        # launch_azimuth_deg is the inertial azimuth of the target plane at the pad (as in MechJeb):
+        # it fixes the inclination the autopilot flies to, i = acos(cos(lat) * sin(azimuth)).
+        # The autopilot absorbs Kerbin's rotation and latitude drift itself.
+        lat0 = math.radians(KSC_LAUNCH_SITE["LATITUDE_DEG"])
+        az0 = math.radians(plan.launch_azimuth_deg)
+        self.plan_inc_cos = math.cos(lat0) * math.sin(az0)  # cos(i) of the plane the plan asks for
+        self.northbound = math.cos(az0) >= 0.0
+        self.v_target_orbit = circular_speed(R_KERBIN + self.milestone.alt_m)
+        self.att: Vec3 = v_unit(self.r)
+        self.roll_rate = 0.0
+        self.events: list[FlightEvent] = []
+        self.telemetry: list[TelemetrySample] = []
+        self.next_sample_t = 0.0
+
+        self.max_alt = KSC_LAUNCH_SITE["ALTITUDE_M"]
+        self.max_q = 0.0
+        self.max_q_alt = 0.0
+        self.max_q_t = 0.0
+        self.max_g = 0.0
+        self.reached_space = False
+        self.apex_twr: float | None = None
+        self.prev_vup = 0.0
+
+    # ------------------------------------------------------------------ helpers
+    def plane_frame(self, r: Vec3) -> tuple[Vec3, Vec3]:
+        """(along-track, plane-normal) unit vectors at r for the plan's inclination (any LAN)."""
+        rn = v_norm(r)
+        cos_lat = math.sqrt(max(1e-12, 1.0 - (r[2] / rn) ** 2))
+        beta = math.degrees(math.asin(max(-1.0, min(1.0, self.plan_inc_cos / cos_lat))))
+        if not self.northbound:
+            beta = 180.0 - beta
+        along = direction_from_pitch_heading(r, 0.0, beta)
+        return along, v_unit(v_cross(r, along))
+
+    def guidance_heading(self) -> float:
+        """Heading (deg from north) of the horizontal velocity still to gain in the target plane.
+
+        Velocity-to-be-gained steering: along-track deficit to orbital speed minus the cross-track
+        velocity (e.g. Kerbin's 175 m/s spin component), so the inclination comes out right
+        regardless of how lofted the ascent is.
+        """
+        r, v = self.r, self.v
+        _, east, north = local_frame(r)
+        along, normal = self.plane_frame(r)
+        deficit = max(self.v_target_orbit - v_dot(v, along), 50.0)
+        dv_h = v_sub(v_scale(along, deficit), v_scale(normal, v_dot(v, normal)))
+        return math.degrees(math.atan2(v_dot(dv_h, east), v_dot(dv_h, north))) % 360.0
+
+    @property
+    def alt(self) -> float:
+        return v_norm(self.r) - R_KERBIN
+
+    def event(self, kind: str, message: str) -> None:
+        self.events.append(FlightEvent(round(self.t, 2), kind, self.alt, message))
+
+    def _stage_events(self) -> None:
+        for ev in self.veh.stage_if_spent():
+            if ev.separated:
+                self.event("STAGE_SEP", f"Stage {ev.spent_stage} burnout -> decoupled")
+            elif ev.next_stage is None:
+                self.event(
+                    "BURNOUT", f"Stage {ev.spent_stage} burnout: no propellant left on board"
+                )
+            else:
+                self.event(
+                    "STAGE_NO_SEP",
+                    f"Stage {ev.spent_stage} burnout -> no decoupler, dead mass kept",
+                )
+            if ev.next_stage is not None:
+                self.event("IGNITION", f"Stage {ev.next_stage} active")
+
+    def _sample(
+        self, alt: float, vs: Vec3, q: float, g_load: float, throttle: float, aoa: float
+    ) -> None:
+        if not self.record or self.t + 1e-9 < self.next_sample_t:
+            return
+        self.next_sample_t = self.t + SIM_PARAMS["TELEMETRY_INTERVAL_S"]
+        pitch, heading = pitch_heading_of(self.r, self.att)
+        self.telemetry.append(
+            TelemetrySample(
+                t=round(self.t, 2),
+                alt_m=alt,
+                srf_speed_ms=v_norm(vs),
+                orb_speed_ms=v_norm(self.v),
+                pitch_deg=pitch,
+                heading_deg=heading,
+                aoa_deg=aoa,
+                roll_rate_dps=self.roll_rate,
+                q_pa=q,
+                g_load=g_load,
+                throttle=throttle,
+                mass_t=self.veh.mass_t,
+                stage=self.veh.active_stage_number,
+                ap_alt_m=apoapsis_altitude(self.r, self.v),
+            )
+        )
+
+    # ------------------------------------------------------------------ one powered/atmo step
+    def _step(
+        self, cmd: Vec3 | None, throttle: float, *, kick_phase: bool = False
+    ) -> tuple[float, float]:
+        """Advance one step with commanded attitude `cmd` (None = hold) and liquid throttle.
+
+        Runs the 3D stability / control / G checks on the pre-step state, then integrates.
+        Returns (thrust kN, g_load) at the start of the step.
+        """
+        veh = self.veh
+        r, v = self.r, self.v
+        rn = v_norm(r)
+        alt = rn - R_KERBIN
+        up = (r[0] / rn, r[1] / rn, r[2] / rn)
+        rho = density(alt)
+        p_atm = rho / _RHO_0
+        vs = surface_velocity(r, v)
+        speed = v_norm(vs)
+        q = 0.5 * rho * speed * speed
+        if q > self.max_q:
+            self.max_q, self.max_q_alt, self.max_q_t = q, alt, self.t
+
+        thrust, mdot, liq_mdot, srb_mdots = veh.propulsion(p_atm, throttle)
+        powered = thrust > 0.0
+        authority = veh.has_pitch_authority(p_atm, throttle)
+        stable = veh.has_stable_fins()
+
+        # --- attitude: rate-limited slew. Gimbal/REACTION_WHEEL give steering authority. Without
+        # them the pod/probe core's weak built-in wheel only drifts the nose slowly (enough to hold
+        # prograde while coasting, never enough for a pitch kick); finned stacks weathervane.
+        max_turn = math.radians(SIM_PARAMS["SLEW_RATE_DPS"]) * self.dt
+        in_air = alt < ATM_HEIGHT
+        if cmd is not None:
+            if kick_phase and not authority:
+                raise _Abort(
+                    "ERR_NO_CONTROL",
+                    "Pitch kick commanded but no gimbal on burning engines and no reaction wheel",
+                )
+            if authority:
+                self.att = rotate_towards(self.att, cmd, max_turn)
+            elif in_air and stable and q > _FLIP_MIN_Q_PA and speed > 1.0:
+                self.att = rotate_towards(self.att, v_unit(vs), max_turn)
+            else:
+                self.att = rotate_towards(
+                    self.att, cmd, math.radians(SIM_PARAMS["POD_SAS_SLEW_DPS"]) * self.dt
+                )
+            if powered and not authority and in_air:
+                err = angle_between_deg(self.att, cmd)
+                if err > SIM_PARAMS["NO_CONTROL_MAX_ERR_DEG"]:
+                    raise _Abort(
+                        "ERR_NO_CONTROL",
+                        f"Cannot follow guidance: attitude error {err:.1f} deg "
+                        "with no gimbal/SAS authority",
+                    )
+
+        # --- aerodynamic stability: overturning moment vs control authority
+        aoa = angle_between_deg(self.att, vs) if speed > 1.0 else 0.0
+        if alt < ATM_HEIGHT and q > _FLIP_MIN_Q_PA and aoa > 0.0:
+            sin_a = math.sin(math.radians(aoa))
+            if stable:
+                if q * sin_a > SIM_PARAMS["STABLE_FLIP_Q_SIN_ALPHA_PA"]:
+                    raise _Abort(
+                        "ERR_AERO_FLIP",
+                        f"AoA {aoa:.1f} deg at Q={q / 1000:.1f} kPa "
+                        "overpowers even finned stability",
+                    )
+            else:
+                overturn = (
+                    q
+                    * veh.frontal_area_m2()
+                    * SIM_PARAMS["CN_ALPHA_PER_RAD"]
+                    * sin_a
+                    / 1000.0
+                    * SIM_PARAMS["AERO_LEVER_RATIO"]
+                )
+                control = veh.control_side_force_kN(p_atm, throttle)
+                if overturn > control:
+                    raise _Abort(
+                        "ERR_AERO_FLIP",
+                        f"No stabilizing fins: AoA {aoa:.1f} deg at Q={q / 1000:.1f} kPa, "
+                        "overturning "
+                        f"{overturn:.1f} kN > control {control:.1f} kN",
+                    )
+
+        # --- roll: asymmetric fins vs reaction wheels / differential gimbal
+        asym = veh.asymmetric_fin_count()
+        disturb = SIM_PARAMS["ROLL_DISTURB_DPS2_PER_KPA_FIN"] * (q / 1000.0) * asym if asym else 0.0
+        if disturb > 0.0 or self.roll_rate > 0.0:
+            net = disturb - veh.roll_authority_dps2(p_atm, throttle)
+            self.roll_rate = max(0.0, self.roll_rate + net * self.dt)
+            if self.roll_rate > SIM_PARAMS["ROLL_SPIN_LIMIT_DPS"]:
+                raise _Abort(
+                    "ERR_ROLL_SPIN",
+                    f"Roll rate {self.roll_rate:.0f} deg/s from {asym} asymmetric fin(s) at "
+                    f"Q={q / 1000:.1f} kPa without roll authority",
+                )
+
+        # --- forces and the G-meter (proper acceleration = non-gravitational force / mass)
+        m = veh.mass_t
+        cda = veh.drag_cd() * veh.frontal_area_m2()
+        thrust_vec = v_scale(self.att, thrust)
+        if speed > 0.0:
+            mach_mult = mach_drag_multiplier(speed / _A_SOUND)
+            drag_vec = v_scale(vs, -0.5 * rho * speed * cda * mach_mult / 1000.0)
+        else:
+            drag_vec = (0.0, 0.0, 0.0)
+        g_load = v_norm(v_add(thrust_vec, drag_vec)) / (m * G0)
+        self.max_g = max(self.max_g, g_load)
+        if self.max_g_limit is not None and g_load > self.max_g_limit:
+            raise _Abort(
+                "ERR_G_LIMIT",
+                f"G-load {g_load:.2f} g > limit {self.max_g_limit:.2f} g "
+                f"(stage {veh.active_stage_number}, Q={q / 1000:.1f} kPa)",
+            )
+
+        self._sample(alt, vs, q, g_load, throttle if veh.active else 0.0, aoa)
+
+        # --- apex bookkeeping for crash attribution (low TWR vs bad trajectory)
+        vup = v_dot(v, up)
+        if self.prev_vup > 0.0 >= vup and alt < ATM_HEIGHT and apoapsis_altitude(r, v) < ATM_HEIGHT:
+            self.apex_twr = thrust / (m * MU / (rn * rn))
+        self.prev_vup = vup
+
+        # --- integrate, cutting the step at the exact flameout instant
+        h = self.dt
+        if powered:
+            h = min(h, max(veh.time_to_flameout(liq_mdot, srb_mdots), 1e-4))
+        self.r, self.v = _rk4(r, v, m, mdot, thrust_vec, cda, h)
+        veh.burn(h, liq_mdot, srb_mdots)
+        self.t += h
+
+        new_alt = self.alt
+        self.max_alt = max(self.max_alt, new_alt)
+        if not self.reached_space and new_alt >= ATM_HEIGHT:
+            self.reached_space = True
+            self.event(
+                "ATMO_EXIT",
+                f"Left the atmosphere, Ap={apoapsis_altitude(self.r, self.v) / 1000:.1f} km",
+            )
+        self._stage_events()
+        self._check_propellant_and_ground(new_alt)
+        return thrust, g_load
+
+    def _check_propellant_and_ground(self, alt: float) -> None:
+        if not self.veh.has_propellant:
+            el = orbital_elements(self.r, self.v)
+            if not el.is_stable():
+                raise _Abort(
+                    "ERR_DV_SHORT",
+                    f"Propellant exhausted on a suborbital path (Ap={el.ap_alt_m / 1000:.1f} km, "
+                    f"Pe={el.pe_alt_m / 1000:.1f} km)",
+                )
+        if alt <= 0.0:
+            if self.apex_twr is not None and self.apex_twr < 1.0:
+                raise _Abort(
+                    "ERR_LOW_TWR", f"Fell back and crashed: TWR at apex {self.apex_twr:.2f} < 1"
+                )
+            raise _Abort(
+                "ERR_CRASH", "Impacted terrain with propellant left (trajectory too flat?)"
+            )
+        if self.t > SIM_PARAMS["MAX_FLIGHT_TIME_S"]:
+            raise _Abort("ERR_CRASH", "Mission time limit exceeded without reaching orbit")
+
+    # ------------------------------------------------------------------ phases
+    def run(self) -> OrbitalElements:
+        self._launch_checks()
+        self._ascent()
+        for burn in self.plan.milestone_burns:
+            self._circularize(burn.target_pe_km, burn.throttle_pct / 100.0)
+        return orbital_elements(self.r, self.v)
+
+    def _launch_checks(self) -> None:
+        r = self.r
+        rn = v_norm(r)
+        thrust, *_ = self.veh.propulsion(density(self.alt) / _RHO_0, 1.0)
+        weight = self.veh.mass_t * MU / (rn * rn)
+        self.launch_twr = thrust / weight
+        if self.launch_twr < 1.0:
+            raise _Abort(
+                "ERR_LOW_TWR", f"Launch TWR {self.launch_twr:.2f} < 1.0: cannot leave the pad"
+            )
+        self.event(
+            "LIFTOFF", f"Liftoff, TWR={self.launch_twr:.2f}, stage {self.veh.active_stage_number}"
+        )
+
+    def _ascent(self) -> None:
+        plan = self.plan
+        target_ap = self.milestone.alt_m
+        kick_pitch = 90.0 - plan.initial_pitch_deg
+        maxq_throttle = plan.max_q_throttle_pct / 100.0
+        phase = "VERTICAL"
+        meco = False
+        blend0, blend1 = SIM_PARAMS["PROGRADE_BLEND_START_M"], SIM_PARAMS["PROGRADE_BLEND_END_M"]
+
+        while True:
+            r, v = self.r, self.v
+            alt = self.alt
+            vs = surface_velocity(r, v)
+
+            if phase == "VERTICAL" and alt >= plan.gravity_turn_start_m:
+                phase = "KICK"
+                self.event(
+                    "GRAVITY_TURN",
+                    f"Pitch kick {plan.initial_pitch_deg:.1f} deg, "
+                    f"plane azimuth {plan.launch_azimuth_deg:.1f} "
+                    f"(surface heading {self.guidance_heading():.1f})",
+                )
+            srf_speed = v_norm(vs)
+            if (
+                phase == "KICK"
+                and srf_speed > 5.0
+                and pitch_heading_of(r, vs)[0] <= kick_pitch + 1e-6
+            ):
+                phase = "PROGRADE"
+
+            if phase == "VERTICAL":
+                cmd = v_unit(r)
+            elif phase == "KICK":
+                cmd = direction_from_pitch_heading(r, kick_pitch, self.guidance_heading())
+            elif srf_speed < 1.0:
+                cmd = v_unit(r)
+            else:
+                # Gravity turn: pitch follows prograde (surface -> orbital), heading steers into the
+                # target plane (MechJeb-style ascent guidance).
+                w = min(1.0, max(0.0, (alt - blend0) / (blend1 - blend0)))
+                pro = v_add(v_scale(v_unit(vs), 1.0 - w), v_scale(v_unit(v), w))
+                cmd = direction_from_pitch_heading(
+                    r, pitch_heading_of(r, pro)[0], self.guidance_heading()
+                )
+
+            # Throttle law: Max-Q limit, taper into target Ap, MECO, re-light if drag lowers Ap.
+            ap = apoapsis_altitude(r, v)
+            q = 0.5 * density(alt) * v_dot(vs, vs)
+            throttle = maxq_throttle if q >= SIM_PARAMS["MAX_Q_ZONE_PA"] else 1.0
+            margin = SIM_PARAMS["AP_RESUME_MARGIN_M"] if meco else 0.0
+            if ap >= target_ap - margin:
+                throttle = 0.0
+                if not meco:
+                    meco = True
+                    self.event("MECO", f"Target Ap reached: Ap={ap / 1000:.1f} km")
+            else:
+                taper = (target_ap - ap) / SIM_PARAMS["AP_FINE_BAND_M"]
+                throttle = min(throttle, max(SIM_PARAMS["MIN_FINE_THROTTLE"], taper))
+                if meco and alt < ATM_HEIGHT:
+                    meco = False
+                    self.event("RELIGHT", f"Drag lowered Ap to {ap / 1000:.1f} km, re-lighting")
+
+            if meco and alt >= ATM_HEIGHT:
+                thrust, *_ = self.veh.propulsion(0.0, 0.0)  # SRBs cannot be shut down
+                if thrust == 0.0:
+                    return
+            self._step(cmd, throttle, kick_phase=(phase == "KICK"))
+
+    def _circularize(self, target_pe_km: float | None, max_throttle: float) -> None:
+        """Execute a circularization maneuver node at apoapsis, like MechJeb's node executor.
+
+        The node (horizontal, in-plane delta-v at apoapsis that lifts Pe to the target) is planned
+        once; the burn is centred on it. Every step the remaining burn vector is recomputed as
+        "planned post-node velocity at node time" minus "current orbit's velocity propagated to
+        node time" (KSP's ManeuverNode.GetBurnVector), so long burns still converge on the plan.
+        """
+        target_pe = (target_pe_km if target_pe_km is not None else self.milestone.alt_km) * 1000.0
+        if not self.veh.has_propellant:
+            return
+        el = orbital_elements(self.r, self.v)
+        if el.pe_alt_m >= target_pe or not el.is_bound:
+            return
+
+        # Already past apoapsis (e.g. a long SRB burn): burn now rather than warp a full orbit.
+        t_ap = time_to_apoapsis(self.r, self.v) if v_dot(self.r, self.v) > 0.0 else 0.0
+        r_n, v_n = propagate_kepler(self.r, self.v, t_ap)
+        rn = v_norm(r_n)
+        horizontal, _ = self.plane_frame(r_n)  # in the target-inclination plane: trims residual inc
+        rp = R_KERBIN + min(target_pe, rn - R_KERBIN)
+        v_req = math.sqrt(2.0 * MU * rp / (rn * (rn + rp)))
+        node_dv = v_sub(v_scale(horizontal, v_req), v_n)
+        planned = v_norm(node_dv)
+        v_target_at_node = v_add(v_n, node_dv)
+        t_node = self.t + t_ap
+
+        thrust_vac, mdot, *_ = self.veh.propulsion(0.0, max_throttle)
+        if thrust_vac > 0.0 and mdot > 0.0:
+            burn_time = self.veh.mass_t / mdot * (1.0 - math.exp(-planned * mdot / thrust_vac))
+        else:
+            burn_time = 0.0
+        # Point the ship at the node before ignition: leave time for the attitude slew.
+        slew = (
+            SIM_PARAMS["SLEW_RATE_DPS"]
+            if self.veh.reaction_wheels()
+            else SIM_PARAMS["POD_SAS_SLEW_DPS"]
+        )
+        align_time = angle_between_deg(self.att, node_dv) / slew + 1.0
+        t_ignite = t_node - 0.5 * burn_time
+        warp = max(0.0, t_ignite - align_time - self.t)
+        if warp > 0.0:
+            self.r, self.v = propagate_kepler(self.r, self.v, warp)
+            self.t += warp
+            self.max_alt = max(self.max_alt, self.alt)
+            self.event("TIME_WARP", f"Coasted {warp:.0f} s toward Ap={el.ap_alt_m / 1000:.1f} km")
+
+        self.event(
+            "BURN_START",
+            f"Circularize at Ap: attitude PROGRADE, dV={planned:.0f} m/s, "
+            f"est. burn {burn_time:.0f} s, "
+            f"stage {self.veh.active_stage_number}",
+        )
+        self.next_sample_t = self.t
+
+        def node_burn_vector() -> Vec3:
+            _, v_now_at_node = propagate_kepler(self.r, self.v, t_node - self.t)
+            return v_sub(v_target_at_node, v_now_at_node)
+
+        self._burn(node_burn_vector, node_dv, max_throttle, t_ignite)
+        el = orbital_elements(self.r, self.v)
+
+        # Trim: a finite (long, low-TWR) burn leaves Ap/Pe split around the target. Like a pilot's
+        # touch-up burn, null a small residual -- only near the target altitude, never a rescue.
+        start_vec = v_sub(self._circularization_velocity(target_pe), self.v)
+        if (
+            self.veh.has_propellant
+            and el.is_bound
+            and el.ap_alt_m - el.pe_alt_m > SIM_PARAMS["TRIM_MIN_SPLIT_M"]
+            and abs(self.alt - self.milestone.alt_m) <= self.milestone.alt_tolerance_m
+            and v_norm(start_vec) <= SIM_PARAMS["TRIM_MAX_DV_MS"]
+        ):
+            self.event(
+                "TRIM",
+                f"Trim burn {v_norm(start_vec):.0f} m/s "
+                f"(orbit {el.pe_alt_m / 1000:.1f}x{el.ap_alt_m / 1000:.1f} km)",
+            )
+            self._burn(
+                lambda: v_sub(self._circularization_velocity(target_pe), self.v),
+                start_vec,
+                max_throttle,
+                self.t,
+            )
+            el = orbital_elements(self.r, self.v)
+        self.event(
+            "BURN_END",
+            f"Orbit Ap={el.ap_alt_m / 1000:.1f} km, Pe={el.pe_alt_m / 1000:.1f} km, "
+            f"Inc={el.inc_deg:.2f} deg",
+        )
+
+    def _circularization_velocity(self, target_pe_m: float) -> Vec3:
+        """Velocity wanted here: horizontal, in the target plane, Ap here and Pe at the target."""
+        rn = v_norm(self.r)
+        horizontal, _ = self.plane_frame(self.r)
+        rp = R_KERBIN + min(target_pe_m, rn - R_KERBIN)
+        return v_scale(horizontal, math.sqrt(2.0 * MU * rp / (rn * (rn + rp))))
+
+    def _burn(self, burn_vector, reference: Vec3, max_throttle: float, t_ignite: float) -> None:
+        """Fly a closed-loop burn along `burn_vector()` (remaining delta-v) until it is nulled.
+
+        Points the ship first (unpowered, with wheels or the pod's SAS), waits for
+        `t_ignite`, then burns with a throttle taper over the last BURN_TAPER_S of delta-v.
+        Stops when converged, when the remaining delta-v grows again, or when its direction swings
+        more than BURN_VECTOR_MAX_SWING_DEG away from `reference`.
+        """
+        best = math.inf
+        min_thr = SIM_PARAMS["MIN_FINE_THROTTLE"]
+        while self.veh.has_propellant:
+            vec = burn_vector()
+            remaining = v_norm(vec)
+            if (
+                remaining < 0.5
+                or remaining > best + 5.0
+                or angle_between_deg(vec, reference) > SIM_PARAMS["BURN_VECTOR_MAX_SWING_DEG"]
+            ):
+                return
+            burn_dir = v_unit(vec)
+            if angle_between_deg(self.att, burn_dir) > SIM_PARAMS["BURN_ALIGN_DEG"]:
+                throttle = 0.0  # point first (wheels / pod SAS turn the ship unpowered)
+            elif self.t < t_ignite:
+                throttle = 0.0  # aligned early: wait for the ignition time
+            else:
+                best = min(best, remaining)
+                thrust_full, *_ = self.veh.propulsion(0.0, 1.0)
+                accel = thrust_full / self.veh.mass_t
+                taper = remaining / max(accel * SIM_PARAMS["BURN_TAPER_S"], 1e-6)
+                throttle = max_throttle * min(1.0, max(min_thr, taper))
+            self._step(burn_dir, throttle)
+
+
+# ============================================================================ public API
+def _validate_design(vehicle: Vehicle, mission: Mission) -> None:
+    if mission.available_parts is not None:
+        allowed = set(mission.available_parts)
+        forbidden = sorted(
+            t for t in vehicle.part_tokens() if t not in PAYLOAD_CATALOG and t not in allowed
+        )
+        if forbidden:
+            raise DesignError(f"Parts not in available_parts: {', '.join(forbidden)}")
+    for stage in vehicle.stages[1:]:
+        if stage.payload_mass_t > 0.0:
+            raise DesignError(f"Payload must ride on the top stage, found in stage {stage.number}")
+    if mission.payload_mass_t > 0.0:
+        expected = round(mission.payload_mass_t, 1)
+        if abs(vehicle.payload_mass_t - expected) > 0.05:
+            raise DesignError(
+                f"Rocket carries {vehicle.payload_mass_t:.1f} t of payload, "
+                f"mission requires {expected:.1f} t"
+            )
+
+
+def _invalid(detail: str) -> SimResult:
+    return SimResult(
+        success=False,
+        status="INVALID",
+        error_code="ERR_INVALID_DESIGN",
+        error_detail=detail,
+        violations=("ERR_INVALID_DESIGN",),
+    )
+
+
+def simulate_mission(
+    mission: Mapping[str, Any] | Mission,
+    rocket: Mapping[str, Any] | list[Any] | Vehicle,
+    flight_plan: Mapping[str, Any] | FlightPlan,
+    *,
+    dt: float | None = None,
+    record_telemetry: bool = True,
+) -> SimResult:
+    """Fly `rocket` with `flight_plan` against `mission` and grade the outcome.
+
+    `mission` problems raise ValueError (our generator's bug). Rocket / plan problems produced by
+    the model return status="INVALID", error_code="ERR_INVALID_DESIGN" instead of raising.
+
+    Error priority in `error_code`: invalid design > pre-flight constraint violations
+    (ERR_BUDGET, ERR_MASS_LIMIT) > first fatal flight error > orbit mismatch. All violations
+    found are listed in `violations`; the flight is always simulated if the design is valid.
+    """
+    mission = parse_mission(mission)
+    try:
+        vehicle = rocket if isinstance(rocket, Vehicle) else Vehicle.from_rocket_json(rocket)
+        plan = parse_flight_plan(flight_plan, mission)
+        _validate_design(vehicle, mission)
+    except DesignError as exc:
+        return _invalid(str(exc))
+
+    violations: list[str] = []
+    c = mission.constraints
+    cost = vehicle.cost
+    start_mass = vehicle.mass_t
+    details: list[str] = []
+    if c.max_budget is not None and cost > c.max_budget:
+        violations.append("ERR_BUDGET")
+        details.append(f"Cost {cost} > budget {c.max_budget:.0f}")
+    if c.max_start_mass_t is not None and start_mass > c.max_start_mass_t + 1e-9:
+        violations.append("ERR_MASS_LIMIT")
+        details.append(f"Launch mass {start_mass:.2f} t > limit {c.max_start_mass_t:.2f} t")
+
+    flight = _Flight(vehicle, plan, mission, dt or SIM_PARAMS["DT_S"], record_telemetry)
+    flight_error: str | None = None
+    orbit: OrbitalElements | None = None
+    status = "FAILED"
+    try:
+        orbit = flight.run()
+    except _Abort as abort:
+        flight_error = abort.code
+        details.append(abort.detail)
+        flight.event("FAIL", f"{abort.code}: {abort.detail}")
+        if abort.code == "ERR_G_LIMIT":
+            violations.append("ERR_G_LIMIT")
+
+    if orbit is not None:
+        ms = flight.milestone
+        if not orbit.is_stable():
+            flight_error = "ERR_DV_SHORT" if not vehicle.has_propellant else "ERR_CRASH"
+            details.append(
+                f"No stable orbit: Ap={orbit.ap_alt_m / 1000:.1f} km, "
+                f"Pe={orbit.pe_alt_m / 1000:.1f} km"
+                + ("" if not vehicle.has_propellant else " (plan never finished circularizing)")
+            )
+            flight.event("FAIL", f"{flight_error}: suborbital trajectory")
+        else:
+            inc_err = abs(orbit.inc_deg - ms.inc_deg)
+            ap_err = abs(orbit.ap_alt_m - ms.alt_m)
+            pe_err = abs(orbit.pe_alt_m - ms.alt_m)
+            mismatches: list[str] = []
+            if inc_err > ms.inc_tolerance_deg:
+                mismatches.append("ERR_INC_MISMATCH")
+                details.append(
+                    f"Inclination {orbit.inc_deg:.2f} deg vs target {ms.inc_deg:.2f} "
+                    f"+/- {ms.inc_tolerance_deg:.2f}"
+                )
+            if max(ap_err, pe_err) > ms.alt_tolerance_m:
+                mismatches.append("ERR_ALT_MISMATCH")
+                details.append(
+                    f"Orbit {orbit.pe_alt_m / 1000:.1f}x{orbit.ap_alt_m / 1000:.1f} km vs target "
+                    f"{ms.alt_km:.1f} km +/- {ms.alt_tolerance_m / 1000:.1f}"
+                )
+            status = "ORBIT_MISMATCH" if mismatches else "ORBIT"
+            violations.extend(mismatches)
+            if mismatches:
+                flight_error = mismatches[0]
+            flight.event(
+                "ORBIT",
+                f"Stable orbit {orbit.pe_alt_m / 1000:.1f}x{orbit.ap_alt_m / 1000:.1f} km, "
+                f"inc {orbit.inc_deg:.2f} deg",
+            )
+    if flight_error is not None and flight_error not in violations:
+        violations.append(flight_error)
+
+    pre_flight = [code for code in violations if code in ("ERR_BUDGET", "ERR_MASS_LIMIT")]
+    error_code = pre_flight[0] if pre_flight else flight_error
+    if flight.max_q > 0.0:
+        flight.events.append(
+            FlightEvent(
+                round(flight.max_q_t, 2),
+                "MAX_Q",
+                flight.max_q_alt,
+                f"Max-Q {flight.max_q / 1000:.1f} kPa",
+            )
+        )
+    flight.events.sort(key=lambda e: e.t)
+    return SimResult(
+        success=error_code is None and status == "ORBIT",
+        status=status,
+        error_code=error_code,
+        error_detail="; ".join(details),
+        violations=tuple(violations),
+        orbit=orbit if orbit is not None else orbital_elements(flight.r, flight.v),
+        reached_space=flight.reached_space,
+        max_alt_m=flight.max_alt,
+        max_q_pa=flight.max_q,
+        max_q_alt_m=flight.max_q_alt,
+        max_g=flight.max_g,
+        flight_time_s=flight.t,
+        cost=cost,
+        start_mass_t=start_mass,
+        launch_twr=flight.launch_twr,
+        dv_remaining_vac_ms=vehicle.remaining_dv_vac(),
+        events=flight.events,
+        telemetry=flight.telemetry,
+    )
+
+
+def format_flight_log(result: SimResult) -> str:
+    """Render an event-driven flight log (dense telemetry + events), docs/03 style."""
+    rows: list[tuple[float, int, str]] = []
+    for s in result.telemetry:
+        rows.append(
+            (
+                s.t,
+                1,
+                (
+                    f"T+{s.t:05.1f}s: Alt={s.alt_m / 1000:.1f}km, Vel={s.srf_speed_ms:.0f}m/s, "
+                    f"Pitch={s.pitch_deg:.0f}, AoA={s.aoa_deg:.1f}, "
+                    f"RollRate={s.roll_rate_dps:.1f}, "
+                    f"Q={s.q_pa / 1000:.1f}kPa, G={s.g_load:.1f}, Thr={s.throttle * 100:.0f}%, "
+                    f"Ap={s.ap_alt_m / 1000:.1f}km, Stage={s.stage}"
+                ),
+            )
+        )
+    for e in result.events:
+        tag = "TIME WARP" if e.kind == "TIME_WARP" else e.kind
+        rows.append((e.t, 0, f"T+{e.t:05.1f}s: [{tag}] {e.message}"))
+    rows.sort(key=lambda x: (x[0], x[1]))
+    lines = [line for _, _, line in rows]
+    if result.success:
+        lines.append("STATUS: ORBIT_SUCCESS.")
+    else:
+        lines.append(f"STATUS: {result.status} ({result.error_code}). {result.error_detail}")
+    return "\n".join(lines)
+
+
+__all__ = [
+    "FlightEvent",
+    "SimResult",
+    "TelemetrySample",
+    "format_flight_log",
+    "simulate_mission",
+]

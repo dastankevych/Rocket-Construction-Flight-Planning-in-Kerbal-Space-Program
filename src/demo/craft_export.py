@@ -27,6 +27,7 @@ from simulator.parts import (
     KSP_PARTS_CATALOG,
     PAYLOAD_CATALOG,
     PAYLOAD_CORES,
+    fin_phi_deg,
     get_part_spec,
     parse_stage_tokens,
     payload_build,
@@ -73,6 +74,9 @@ SANITIZE = {
 # decoupler and fairing would drop the payload, the parachute would open during the ascent.
 STAGING_OFF = {"ModuleDecouple", "ModuleJettison", "ModuleParachute"}
 STAGING_OFF_PARTS = ("HEATSHIELD_1M", "PARACHUTE_MK16")
+# Template nodes that belong to the craft they were copied from: a command part's VESSELNAMING
+# renames the whole vessel (the RC-001S template would launch as "Ariane 5").
+DROP_NODES = {"VESSELNAMING"}
 
 
 def craft_name(cfg_name: str) -> str:
@@ -113,6 +117,24 @@ class KspInstall:
         return sanitize(block or [], fill=fill, locked=locked, staging=staging)
 
 
+def _drop_nodes(lines: list[str]) -> list[str]:
+    """Template lines without the DROP_NODES blocks (header line, braces and content)."""
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        nxt = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if lines[i].strip() in DROP_NODES and nxt == "{":
+            depth, i = 1, i + 2
+            while i < len(lines) and depth:
+                stripped = lines[i].strip()
+                depth += (stripped == "{") - (stripped == "}")
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
 def sanitize(
     lines: list[str], *, fill: float = 1.0, locked: bool = False, staging: bool = True
 ) -> list[str]:
@@ -124,7 +146,7 @@ def sanitize(
     path: list[str] = []  # enclosing node names
     module = None
     pending = ""  # a bare line before "{" names the node
-    for line in lines:
+    for line in _drop_nodes(lines):
         stripped = line.strip()
         indent = line[: len(line) - len(line.lstrip())]
         if stripped == "{":
@@ -282,7 +304,7 @@ def rocket_to_craft(
         group = []
         for k in range(cnt):
             if tok == "FINS_BASIC":
-                phi = 180.0 + 360.0 * k / cnt + (45.0 if srbs_here else 0.0)
+                phi = fin_phi_deg(k, cnt, srbs_here)
                 r, y, yaw = host_r - FIN_INSET_M, bottom_y + FIN_ABOVE_BOTTOM_M, 180.0 - phi
             else:  # SRB: its side node sits 0.625 m off its axis; base level with the host's
                 phi = 360.0 * k / cnt

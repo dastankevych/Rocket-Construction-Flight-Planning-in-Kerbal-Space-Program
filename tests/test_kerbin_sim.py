@@ -425,11 +425,30 @@ def test_fin_pair_cancels_its_roll_torque() -> None:
     assert res.error_code != "ERR_ROLL_SPIN"
 
 
-def test_lone_fin_spins_the_rocket_on_a_hard_kick() -> None:
-    lone = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC"]
-    assert simulate_mission(MISSION, rocket(lone), PLAN).success  # the pod's wheel holds it
-    res = simulate_mission(MISSION, rocket(lone), plan(initial_pitch_deg=22))
-    assert res.error_code == "ERR_ROLL_SPIN"
+LONE_FIN = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC"]
+POLAR = {**MISSION, "milestones": [{**MISSION["milestones"][0], "inc_deg": 90.0}]}
+
+
+def test_lone_fin_edge_on_to_the_kick_does_not_roll() -> None:
+    # KSPSIM_FIN1_HARD in KSP: the fin sits on the west side, the kick goes east (roll < 0.1 deg/s).
+    res = simulate_mission(MISSION, rocket(LONE_FIN), plan(initial_pitch_deg=22))
+    assert res.error_code != "ERR_ROLL_SPIN", res.error_detail
+
+
+def test_lone_fin_facing_the_flow_rolls_once_and_settles(monkeypatch) -> None:
+    # KSPSIM_FIN1_POLAR in KSP: roll peaks at 52 deg/s for ~0.6 s above 40, the fin turns
+    # edge-on downwind and the roll stops; the flight reaches orbit.
+    monkeypatch.setitem(SIM_PARAMS, "TELEMETRY_INTERVAL_S", 0.2)
+    hard = plan(launch_azimuth_deg=0, initial_pitch_deg=20)
+    res = simulate_mission(POLAR, rocket(LONE_FIN), hard)
+    assert res.success, res.error_detail
+    rolls = [abs(s.roll_rate_dps) for s in res.telemetry]
+    assert 40.0 < max(rolls) < 60.0
+    assert sum(0.2 for r in rolls if r > 40.0) < SIM_PARAMS["ROLL_SPIN_HOLD_S"]
+    assert rolls[-1] < 1.0  # settled
+    # The spin detector itself: with no hold time, that transient counts as a spin.
+    monkeypatch.setitem(SIM_PARAMS, "ROLL_SPIN_HOLD_S", 0.0)
+    assert simulate_mission(POLAR, rocket(LONE_FIN), hard).error_code == "ERR_ROLL_SPIN"
 
 
 def test_three_symmetric_fins_are_enough() -> None:
@@ -441,7 +460,7 @@ def test_three_symmetric_fins_are_enough() -> None:
 
 def test_reaction_wheel_holds_the_roll_of_a_lone_fin() -> None:
     lone = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "REACTION_WHEEL", "FINS_BASIC"]
-    res = simulate_mission(MISSION, rocket(lone), plan(initial_pitch_deg=22))
+    res = simulate_mission(POLAR, rocket(lone), plan(launch_azimuth_deg=0, initial_pitch_deg=22))
     assert res.error_code != "ERR_ROLL_SPIN"
 
 

@@ -72,6 +72,7 @@ from simulator.orbit import (
     rotate_towards,
     surface_velocity,
     time_to_apoapsis,
+    transport,
     v_add,
     v_cross,
     v_dot,
@@ -265,7 +266,18 @@ class _Flight:
         self.northbound = math.cos(az0) >= 0.0
         self.v_target_orbit = circular_speed(R_KERBIN + self.milestone.alt_m)
         self.att: Vec3 = v_unit(self.r)
-        self.roll_rate = 0.0
+        self.roll_rate = 0.0  # signed, deg/s about the nose
+        self.spin_since: float | None = None  # when |roll_rate| first passed the limit
+        # Lone fins: the normal of each fin's plane, body-fixed. On the pad a fin at azimuth a
+        # spans the vertical plane through a, so its normal is horizontal at a + 90 deg; it then
+        # turns with the rocket (_set_att, no roll: the game's autopilot holds roll steady).
+        _up, east, north = local_frame(self.r)
+        self.lone_fins: list[tuple[object, Vec3]] = []
+        for stage in vehicle.stages:
+            for az in stage.lone_fin_azimuths:
+                a = math.radians(az + 90.0)
+                normal = v_add(v_scale(north, math.cos(a)), v_scale(east, math.sin(a)))
+                self.lone_fins.append((stage, normal))
         self.events: list[FlightEvent] = []
         self.telemetry: list[TelemetrySample] = []
         self.next_sample_t = 0.0
@@ -326,6 +338,12 @@ class _Flight:
     @property
     def alt(self) -> float:
         return v_norm(self.r) - R_KERBIN
+
+    def _set_att(self, new: Vec3) -> None:
+        """Point the rocket at `new`; body-fixed vectors (lone fin normals) turn along."""
+        if self.lone_fins:
+            self.lone_fins = [(s, transport(n, self.att, new)) for s, n in self.lone_fins]
+        self.att = new
 
     def event(self, kind: str, message: str) -> None:
         self.events.append(FlightEvent(round(self.t, 2), kind, self.alt, message))
@@ -442,7 +460,7 @@ class _Flight:
                 hi = mid
             else:
                 lo = mid
-        self.att = rotate_towards(self.att, v_unit(vs), math.radians(aoa - lo))
+        self._set_att(rotate_towards(self.att, v_unit(vs), math.radians(aoa - lo)))
 
     def _step(
         self, cmd: Vec3 | None, throttle: float, *, kick_phase: bool = False, fine: bool = False
@@ -492,12 +510,12 @@ class _Flight:
                     "Pitch kick commanded but no gimbal on burning engines and no reaction wheel",
                 )
             if authority:
-                self.att = rotate_towards(self.att, cmd, max_turn)
+                self._set_att(rotate_towards(self.att, cmd, max_turn))
             elif in_air and stable and q > _FLIP_MIN_Q_PA and speed > 1.0:
-                self.att = rotate_towards(self.att, v_unit(vs), max_turn)
+                self._set_att(rotate_towards(self.att, v_unit(vs), max_turn))
             else:
-                self.att = rotate_towards(
-                    self.att, cmd, math.radians(SIM_PARAMS["POD_SAS_SLEW_DPS"]) * h
+                self._set_att(
+                    rotate_towards(self.att, cmd, math.radians(SIM_PARAMS["POD_SAS_SLEW_DPS"]) * h)
                 )
             if powered and not authority and in_air:
                 err = angle_between_deg(self.att, cmd)
@@ -539,23 +557,49 @@ class _Flight:
                         f"{need:.1f} kN of control side force, the rocket has {control:.1f} kN",
                     )
 
-        # --- roll: a lone fin's lift at its radius vs the wheels / differential gimbal
-        unpaired = veh.unpaired_fin_count()
-        disturb = 0.0
-        if unpaired and q > 0.0 and aoa > 0.0 and speed > 0.0:
-            _, one_fin_k, _ = lift_coefficients(aoa, 0.0, 2)  # one fin facing the flow
-            lever = veh.core_radius_m() + SIM_PARAMS["FIN_COL_OUT_M"]
-            torque_nm = unpaired * q * one_fin_k * lift_mach_factors(speed / sound)[1] * lever
-            disturb = math.degrees(1000.0 * torque_nm / max(veh.roll_inertia_kgm2(), 1e-9))
-        if disturb > 0.0 or self.roll_rate > 0.0:
-            net = disturb - veh.roll_authority_dps2(p_atm, throttle)
-            self.roll_rate = max(0.0, self.roll_rate + net * h)
-            if self.roll_rate > SIM_PARAMS["ROLL_SPIN_LIMIT_DPS"]:
-                raise _Abort(
-                    "ERR_ROLL_SPIN",
-                    f"Roll rate {self.roll_rate:.0f} deg/s from {unpaired} unpaired fin(s) at "
-                    f"Q={q / 1000:.1f} kPa: the wheels cannot hold the roll",
-                )
+        # --- roll: a lone fin's lift at its radius vs the wheels / differential gimbal. The fin
+        # only lifts on the airflow across its plane, and its torque rolls the rocket until the
+        # fin lies edge-on downwind, where it stops: a one-off roll, not a spin. In KSP,
+        # KSPSIM_FIN1_HARD (fin edge-on to an east kick) never rolls; KSPSIM_FIN1_POLAR (fin flat
+        # to a north kick) rolls up to 52 deg/s for ~1 s, turns ~90 deg and settles.
+        unpaired = sum(1 for s, _ in self.lone_fins if s in veh.attached)
+        if unpaired or self.roll_rate != 0.0:
+            aero_dps2 = 0.0
+            if unpaired and q > 0.0 and speed > 1.0:
+                lever = veh.core_radius_m() + SIM_PARAMS["FIN_COL_OUT_M"]
+                flm = lift_mach_factors(speed / sound)[1]
+                torque_knm = 0.0
+                for stage, normal in self.lone_fins:
+                    cross = -v_dot(vs, normal) / speed  # airflow across the fin (sin of its AoA)
+                    if stage in veh.attached and abs(cross) > 1e-6:
+                        fin_aoa = math.degrees(math.asin(min(1.0, abs(cross))))
+                        _, one_fin_k, _ = lift_coefficients(fin_aoa, 0.0, 2)  # one fin facing it
+                        # force along the normal, downstream; at radius (att x normal): torque
+                        # about the nose = -lever * force * sign(cross)
+                        torque_knm -= math.copysign(q * one_fin_k * flm * lever, cross)
+                aero_dps2 = math.degrees(1000.0 * torque_knm / max(veh.roll_inertia_kgm2(), 1e-9))
+            # Wheels / differential gimbal null the roll rate within their authority.
+            auth = veh.roll_authority_dps2(p_atm, throttle)
+            wheel = max(-auth, min(auth, -(aero_dps2 + self.roll_rate / h)))
+            self.roll_rate += (aero_dps2 + wheel) * h
+            turn = math.radians(self.roll_rate * h)
+            if self.lone_fins and turn != 0.0:
+                c, s_ = math.cos(turn), math.sin(turn)
+                self.lone_fins = [
+                    (st, v_add(v_scale(n, c), v_scale(v_cross(self.att, n), s_)))
+                    for st, n in self.lone_fins
+                ]
+            if abs(self.roll_rate) > SIM_PARAMS["ROLL_SPIN_LIMIT_DPS"]:
+                self.spin_since = self.t if self.spin_since is None else self.spin_since
+                if self.t - self.spin_since >= SIM_PARAMS["ROLL_SPIN_HOLD_S"]:
+                    raise _Abort(
+                        "ERR_ROLL_SPIN",
+                        f"Roll rate {abs(self.roll_rate):.0f} deg/s for "
+                        f"{SIM_PARAMS['ROLL_SPIN_HOLD_S']:.0f} s from {unpaired} unpaired fin(s) "
+                        f"at Q={q / 1000:.1f} kPa: the wheels cannot hold the roll",
+                    )
+            else:
+                self.spin_since = None
 
         # --- forces and the G-meter (proper acceleration = non-gravitational force / mass)
         m = veh.mass_t

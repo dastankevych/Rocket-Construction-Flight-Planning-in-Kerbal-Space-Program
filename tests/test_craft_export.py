@@ -184,6 +184,8 @@ def test_payload_ballast_is_locked_and_pod_powered(ksp) -> None:
         for r in children(parts[0], "RESOURCE"):
             if value(r, "name") == "ElectricCharge":
                 assert value(r, "amount") == value(r, "maxAmount")
+        # A template's VESSELNAMING would rename the vessel (the probe's launched as "Ariane 5").
+        assert not any(children(p, "VESSELNAMING") for p in parts), payload
 
 
 def test_radial_parts_sit_on_the_host_surface(ksp) -> None:

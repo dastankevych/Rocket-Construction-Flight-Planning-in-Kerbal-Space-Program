@@ -79,6 +79,21 @@ def rotate_towards(current: Vec3, target: Vec3, max_angle_rad: float) -> Vec3:
     return v_add(v_scale(current, math.cos(max_angle_rad)), v_scale(perp, math.sin(max_angle_rad)))
 
 
+def transport(vec: Vec3, old_dir: Vec3, new_dir: Vec3) -> Vec3:
+    """Rotate `vec` by the smallest rotation taking unit `old_dir` to unit `new_dir` (Rodrigues):
+    a body-fixed vector following an attitude change that has no roll of its own."""
+    axis = v_cross(old_dir, new_dir)
+    s = v_norm(axis)
+    c = max(-1.0, min(1.0, v_dot(old_dir, new_dir)))
+    if s < 1e-12:
+        return vec
+    k = v_scale(axis, 1.0 / s)
+    return v_add(
+        v_add(v_scale(vec, c), v_scale(v_cross(k, vec), s)),
+        v_scale(k, v_dot(k, vec) * (1.0 - c)),
+    )
+
+
 # ------------------------------------------------------------------------------ local frames
 def surface_velocity(r: Vec3, v: Vec3) -> Vec3:
     """Velocity relative to the rotating surface/atmosphere: v - omega x r."""

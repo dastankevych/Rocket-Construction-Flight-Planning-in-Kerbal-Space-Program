@@ -50,9 +50,10 @@ def plan(**overrides: object) -> dict:
     return p
 
 
-def mission(payload_t: float = 0.8, **constraints: float) -> dict:
+def mission(payload_t: float = 0.8, inc_deg: float = 0.0, **constraints: float) -> dict:
     m = copy.deepcopy(MISSION)
     m["payload"]["mass_t"] = payload_t
+    m["milestones"][0]["inc_deg"] = inc_deg
     m["constraints"].update(constraints)
     return m
 
@@ -102,13 +103,23 @@ FLEET: dict[str, tuple[str, dict, dict, dict, str | None]] = {
     ),
     "KSPSIM_FIN1_HARD": (
         (
-            "one lone fin, 20 deg kick: at the larger angle of attack its roll torque beats the "
-            "pod's 5 kN*m wheel and the rocket spins up"
+            "one lone fin, 20 deg kick east: the fin sits on the west side, edge-on to the flow, "
+            "so it does not roll (KSP: orbit, roll rate < 0.1 deg/s)"
         ),
         rocket(booster=["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC"]),
         plan(initial_pitch_deg=20),
         mission(),
-        "ERR_ROLL_SPIN",
+        None,
+    ),
+    "KSPSIM_FIN1_POLAR": (
+        (
+            "one lone fin, 20 deg kick north (polar orbit): the flow hits the fin flat, the rocket "
+            "rolls up to ~50 deg/s, turns ~90 deg until the fin is edge-on and settles (KSP: orbit)"
+        ),
+        rocket(booster=["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC"]),
+        plan(launch_azimuth_deg=0, initial_pitch_deg=20),
+        mission(inc_deg=90.0),
+        None,
     ),
     "KSPSIM_HARDKICK": (
         (
@@ -169,7 +180,7 @@ FLEET: dict[str, tuple[str, dict, dict, dict, str | None]] = {
 # the exporter and the simulator part by part. Same tuple layout as FLEET.
 ZOO: dict[str, tuple[str, dict, dict, dict, str | None]] = {
     "KSPZOO_PROBE": (
-        "0.5 t payload: RC-001S probe core + ballast FL-T200 on the reference rocket",
+        "0.5 t payload: RC-001S probe core + ballast FL-T100 on the reference rocket",
         rocket(upper=["PAYLOAD_0.5T", "TANK_FLT400", "ENG_TERRIER"]),
         plan(),
         mission(payload_t=0.5),

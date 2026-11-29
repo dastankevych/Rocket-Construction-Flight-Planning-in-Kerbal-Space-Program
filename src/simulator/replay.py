@@ -221,7 +221,7 @@ def fly_program(
             pitch, heading, throttle = prog.at(fl.t)
             cmd = direction_from_pitch_heading(fl.r, pitch, heading)
             if attitude == "exact":
-                fl.att = cmd
+                fl._set_att(cmd)
             if fl.t >= next_sample - 1e-9:
                 samples.append(_sample(fl, r0, throttle))
                 next_sample = fl.t + sample_dt

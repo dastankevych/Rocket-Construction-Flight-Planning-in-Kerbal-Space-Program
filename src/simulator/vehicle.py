@@ -27,11 +27,15 @@ from simulator.mission import DesignError
 from simulator.parts import (
     KSP_DRAG_CUBES,
     KSP_DRAG_CUBES_SHROUDED,
+    KSP_NODE_SIZE,
     KSP_PARTS_CATALOG,
     PAYLOAD_CATALOG,
     PAYLOAD_CORE_CUBES,
+    PAYLOAD_CORE_NODE_SIZE,
     DragCube,
     PartSpec,
+    fin_phi_deg,
+    pad_azimuth_deg,
     parse_stage_tokens,
     payload_build,
     stage_layout,
@@ -99,6 +103,7 @@ class Stage:
     radial: tuple[tuple[str, int], ...]  # side-mounted parts with drag: (token, count)
     sym_fins: int
     unpaired_fins: int  # single fins (no SYM): nothing balances their roll torque
+    lone_fin_azimuths: tuple[float, ...]  # where each sits on the pad, deg from north
     payload_mass_t: float
     payload_torque_knm: float  # built-in wheel of the payload's command part
     cost: int
@@ -164,6 +169,7 @@ def _build_stage(number: int, role: str, tokens: list[str], *, top_stage: bool) 
                 elif count == 1:  # a SYM_X2 pair sits 180 deg apart: its roll torques cancel
                     unpaired_fins += count
 
+    srbs_radial = any(KSP_PARTS_CATALOG[t].category == "srb" for t, _ in layout.radial)
     axial: list[tuple[str, float]] = []
     for token in layout.axial:
         if token in builds:
@@ -188,6 +194,11 @@ def _build_stage(number: int, role: str, tokens: list[str], *, top_stage: bool) 
         radial=layout.radial,
         sym_fins=sym_fins,
         unpaired_fins=unpaired_fins,
+        lone_fin_azimuths=tuple(
+            pad_azimuth_deg(fin_phi_deg(0, 1, srbs_radial))
+            for spec, count in summary.items
+            if spec.category == "aero_fin" and count == 1
+        ),
         payload_mass_t=payload,
         payload_torque_knm=sum(b.torque_knm for b in builds.values()),
         cost=cost,
@@ -349,6 +360,18 @@ class Vehicle:
             self.active_idx -= 1
 
     # ------------------------------------------------------------------ aerodynamics
+    def _stack_node_sizes(self) -> list[tuple[int | None, int | None]]:
+        """(top, bottom) stack-node size class of each attached axial part, top-down."""
+        sizes = []
+        for s in self.attached:
+            for token, _ in s.axial:
+                if token in PAYLOAD_CATALOG:
+                    core = payload_build(PAYLOAD_CATALOG[token].m_wet).core
+                    sizes.append(PAYLOAD_CORE_NODE_SIZE[core])
+                else:
+                    sizes.append(KSP_NODE_SIZE[token])
+        return sizes
+
     def _stack_cubes(self) -> list[DragCube]:
         """Drag cubes of the attached axial stack, top-down (engines shrouded if not last)."""
         axial = [item for s in self.attached for item in s.axial]
@@ -383,8 +406,13 @@ class Vehicle:
         if cubes:
             tip.append(cubes[0].top)
             tail.append(cubes[-1].bottom)
-            for upper, lower in pairwise(cubes):
-                if lower.top[0] - upper.bottom[0] > ring_min:
+            sizes = self._stack_node_sizes()
+            for (upper, lower), (su, sl) in zip(pairwise(cubes), pairwise(sizes), strict=True):
+                # A wider lower part shows an upstream ring only if the touching nodes differ in
+                # size class; downstream rings (wider upper part) always count. Measured in KSP:
+                # KSPZOO_NOSE's Thumper under a TD-12 shows no ring, KSPZOO_PROBE's RC-001S lip
+                # over its FL-T100 does (subsonic drag 0.98 with it, 1.04 without).
+                if su[1] != sl[0] and lower.top[0] - upper.bottom[0] > ring_min:
                     tip.append((lower.top[0] - upper.bottom[0], lower.top[1]))
                 if upper.bottom[0] - lower.top[0] > ring_min:
                     tail.append((upper.bottom[0] - lower.top[0], upper.bottom[1]))

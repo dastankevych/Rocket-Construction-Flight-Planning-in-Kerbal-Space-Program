@@ -275,6 +275,7 @@ SIM_PARAMS: dict[str, float] = {
     "NO_CONTROL_MAX_ERR_DEG": 10.0,      # Attitude error in air w/o authority -> ERR_NO_CONTROL
     "FIN_COL_OUT_M": 0.1697,             # basicFin CoLOffset: lift acts this far out of its root
     "ROLL_SPIN_LIMIT_DPS": 40.0,         # Roll rate that counts as an uncontrollable spin
+    "ROLL_SPIN_HOLD_S": 1.0,             # ... when held this long (as the KSP test runner)
     # --- Milestone tolerances (defaults; a milestone may override them) ---
     "ALT_TOL_MIN_M": 2_000.0,            # Ap/Pe tolerance: max(ALT_TOL_MIN_M, ALT_TOL_FRAC * alt)
     "ALT_TOL_FRAC": 0.03,

@@ -130,6 +130,8 @@ def _cfg_of(ksp, part: dict) -> dict:
 def test_simulator_and_exporter_build_the_same_rockets(ksp) -> None:
     """Every design the simulator flies exports, every one it rejects the exporter rejects too,
     and both put each part in the same place with the same mass."""
+    from make_test_crafts import validate_craft
+
     from demo.craft_export import cfg_name, craft_name, rocket_to_craft
     from simulator.mission import DesignError
     from simulator.vehicle import Vehicle
@@ -166,6 +168,7 @@ def test_simulator_and_exporter_build_the_same_rockets(ksp) -> None:
             for p in parts
         )  # fmt: skip
         assert abs(mass - vehicle.mass_t) < 1e-6, (name, mass, vehicle.mass_t)
+        assert validate_craft(text, ksp) == [], name
 
 
 def test_payload_ballast_is_locked_and_pod_powered(ksp) -> None:
@@ -217,3 +220,46 @@ def test_heat_shield_and_parachute_stay_out_of_staging(ksp) -> None:
                 seen += 1
                 assert value(mod, "stagingEnabled") == "False", (_cname(p), value(mod, "name"))
     assert seen == 3
+
+
+def _craft_mass(ksp, parts: list[dict]) -> float:
+    return sum(
+        float(value(_cfg_of(ksp, p), "mass"))
+        + sum(float(value(r, "amount")) * DENSITY.get(value(r, "name"), 0.0)
+              for r in children(p, "RESOURCE"))
+        for p in parts
+    )  # fmt: skip
+
+
+def test_zoo_crafts_are_valid_and_weigh_what_the_simulator_flies(ksp) -> None:
+    """Every part-zoo craft (ZOO, ZOO_EXPANDED: all 238-part families) exports structurally valid
+    and at exactly the simulator's launch mass (KSP showed the same on the pad)."""
+    from make_test_crafts import validate_craft
+    from test_fleet import ZOO, ZOO_EXPANDED
+
+    from demo.craft_export import rocket_to_craft
+    from simulator.vehicle import Vehicle
+
+    for name, (desc, rocket, *_rest) in {**ZOO, **ZOO_EXPANDED}.items():
+        text = rocket_to_craft(rocket, name, ksp, desc)
+        assert validate_craft(text, ksp) == [], name
+        mass = _craft_mass(ksp, _craft_parts(text))
+        assert abs(mass - Vehicle.from_rocket_json(rocket).mass_t) < 1e-6, name
+
+
+def test_control_surfaces_answer_every_axis(ksp) -> None:
+    # The AV-R8 template comes from a stock plane with yaw and roll ignored (KSPZOO_KICKBACK could
+    # not turn in KSP); the export switches every axis on.
+    from test_fleet import ZOO_EXPANDED
+
+    from demo.craft_export import rocket_to_craft
+
+    _desc, rocket, *_ = ZOO_EXPANDED["KSPZOO_KICKBACK"]
+    seen = 0
+    for p in _craft_parts(rocket_to_craft(rocket, "T", ksp)):
+        for mod in children(p, "MODULE"):
+            if value(mod, "name") == "ModuleControlSurface":
+                seen += 1
+                for axis in ("ignorePitch", "ignoreYaw", "ignoreRoll"):
+                    assert value(mod, axis) in (None, "False"), (_cname(p), axis)
+    assert seen == 4

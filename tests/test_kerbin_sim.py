@@ -684,3 +684,86 @@ def test_designs_the_game_cannot_build_are_invalid() -> None:
     ):
         result = simulate_mission(MISSION, rocket(stage1=stage1), PLAN)
         assert result.error_code == "ERR_INVALID_DESIGN", stage1
+
+
+# ------------------------------------------------------------- the 238-part catalog in flight
+def _fleet_module():
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "ksp_calibration"))
+    import test_fleet
+
+    return test_fleet
+
+
+@pytest.mark.parametrize("name", sorted(_fleet_module().ZOO_EXPANDED))
+def test_expanded_zoo_rockets_reach_orbit(name: str) -> None:
+    """One rocket per catalog family (scripts/ksp_calibration/test_fleet.py ZOO_EXPANDED)."""
+    _desc, rocket_json, plan_json, mission_json, _ = _fleet_module().ZOO_EXPANDED[name]
+    res = simulate_mission(mission_json, rocket_json, plan_json, record_telemetry=False)
+    assert res.success, (name, res.error_code, res.error_detail)
+
+
+@pytest.mark.parametrize("engine", ["ENG_NERV", "ENG_DAWN"])
+def test_engine_on_the_wrong_propellant_never_ignites(engine: str) -> None:
+    # LV-N burns LiquidFuel only, Dawn XenonGas: an LFO tank feeds neither (as in KSP).
+    wrong = Vehicle.from_rocket_json(rocket(stage2=["PAYLOAD_1.0T", "TANK_FLT400", engine]))
+    assert not wrong.stages[0].liquid_can_fire
+    own = {"ENG_NERV": "TANK_LF_MK1", "ENG_DAWN": "TANK_PBX150"}[engine]
+    right = Vehicle.from_rocket_json(rocket(stage2=["PAYLOAD_1.0T", own, engine]))
+    assert right.stages[0].liquid_can_fire
+
+
+def test_twin_boar_carries_its_tank_and_sits_at_the_bottom() -> None:
+    v = Vehicle.from_rocket_json(rocket(stage1=["DECOUPLER_2M", "ENG_TWINBOAR"]))
+    boar = KSP_PARTS_CATALOG["ENG_TWINBOAR"]
+    assert v.stages[1].propellant_pools["LFO"] == pytest.approx(boar.fuel_mass)  # integral tank
+    assert boar.attach_mode == "bottom_only"
+    upper = {"stages_top_down": [{"parts": ["PAYLOAD_1.0T", "ENG_TWINBOAR"]}, {"parts": STAGE1}]}
+    with pytest.raises(DesignError, match="bottom"):
+        Vehicle.from_rocket_json(upper)
+
+
+def test_rcs_blocks_give_no_wheel_torque_unlike_reaction_wheels() -> None:
+    def authority(parts: list[str]) -> float:
+        v = Vehicle.from_rocket_json(rocket(stage1=STAGE1, stage2=parts))
+        return v.control_side_force_kN(0.0, 0.0)  # throttle 0: no gimbal, wheels only
+
+    base = authority(STAGE2)
+    assert authority([*STAGE2, "RCS_BLOCK_RV105", "SYM_X4"]) == pytest.approx(base)
+    lever = SIM_PARAMS["CONTROL_LEVER_M"]
+    for wheel, torque in (("REACTION_WHEEL_1M", 15.0), ("REACTION_WHEEL_2M", 30.0)):
+        assert KSP_PARTS_CATALOG[wheel].wheel_torque_knm == torque
+        with_wheel = authority([STAGE2[0], wheel, *STAGE2[1:]])
+        assert with_wheel - base == pytest.approx(torque / lever)
+
+
+def test_control_fins_steer_an_engine_without_gimbal() -> None:
+    # A Kickback core has no gimbal; Basic fins only stabilize, AV-R8 surfaces also steer.
+    def core(fin: str) -> list[str]:
+        return ["DECOUPLER", "SRB_KICKBACK", fin, "SYM_X4"]
+
+    fixed = Vehicle.from_rocket_json(rocket(stage1=core("FINS_BASIC")))
+    steer = Vehicle.from_rocket_json(rocket(stage1=core("FINS_AVR8")))
+    assert not fixed.has_pitch_authority(0.5, 1.0, q=10_000.0, mach=0.5)
+    assert steer.has_pitch_authority(0.5, 1.0, q=10_000.0, mach=0.5)
+    assert not steer.has_pitch_authority(0.5, 1.0, q=0.0, mach=0.0)  # no air, no steering
+    free = mission(max_budget=None, max_start_mass_t=None)
+    res = simulate_mission(free, rocket(stage1=core("FINS_BASIC")), PLAN, record_telemetry=False)
+    assert res.error_code == "ERR_NO_CONTROL"
+
+
+def test_aerospike_follows_its_five_key_curve() -> None:
+    dart = KSP_PARTS_CATALOG["ENG_DART"]
+    assert len(dart.isp_curve) == 5
+    for p_atm, isp in ((0.0, 340.0), (1.0, 290.0), (5.0, 230.0), (10.0, 170.0)):
+        assert dart.isp_at(p_atm) == pytest.approx(isp)
+    assert 290.0 < dart.isp_at(0.5) < 340.0  # Hermite between the keys, monotone here
+
+
+def test_every_engine_reaches_zero_isp_above_one_atmosphere() -> None:
+    engines = [s for s in KSP_PARTS_CATALOG.values() if s.category in ("liquid_engine", "srb")]
+    assert len(engines) == 37
+    for spec in engines:
+        assert spec.isp_zero_atm > 1.0, spec.token
+        assert spec.isp_at(spec.isp_zero_atm + 0.5) == pytest.approx(0.001), spec.token

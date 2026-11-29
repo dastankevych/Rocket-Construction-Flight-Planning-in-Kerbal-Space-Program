@@ -12,6 +12,7 @@ LV-T45 Swivel, 4x Basic Fin (4x symmetry) on the FL-T800.
         Flight.simulate_aerodynamic_force_at over altitude x Mach x AoA and compare drag with the
         simulator's drag-cube model for the same rocket. Mass and autopilot do not enter.
     python scripts/ksp_calibration/krpc_calibrate.py fly [--azimuth 90] [--turn-start 1000]
+        (start `fly` and `aero --launch` from the Space Center scene)
         Launch KSPSIM_REF and fly the simulator's ascent logic in the real game, logging drag,
         Max-Q, G-load and staging; compares in-flight drag with the model at every logged state.
 
@@ -108,10 +109,22 @@ def ratio_summary(rows: list[dict], key: str) -> dict:
     return {"n": len(vals), "min": vals[0], "median": vals[len(vals) // 2], "max": vals[-1]}
 
 
-def active_vessel(sc, launch: bool):
+def active_vessel(sc, launch: bool, timeout_s: float = 120.0):
+    """The active vessel; with `launch`, roll KSPSIM_REF out of the VAB (start from KSC scene)."""
     if launch:
         require(sc, "launch_vessel_from_vab")(CRAFT)
-        time.sleep(3.0)
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:  # the flight scene can take a while to load
+            try:
+                vessel = sc.active_vessel
+            except Exception as exc:  # noqa: BLE001 - kRPC raises while the scene is loading
+                print(f"waiting for the flight scene ({type(exc).__name__})")
+                vessel = None
+            if vessel is not None and vessel.name == CRAFT:
+                time.sleep(2.0)  # let physics settle on the pad
+                return vessel
+            time.sleep(1.0)
+        raise SystemExit(f"{CRAFT} did not appear within {timeout_s:.0f} s after launching it.")
     vessel = require(sc, "active_vessel")
     if vessel is None:
         raise SystemExit(f"No active vessel. Put {CRAFT} on the launch pad (or pass --launch).")
@@ -268,7 +281,11 @@ def cmd_fly(args: argparse.Namespace) -> None:
     sin_kick = math.cos(math.radians(args.kick))
     phase = "VERTICAL"
     log: list[dict] = []
-    staged = 0
+    staged = 0  # 0 = booster firing, 1 = booster dropped / upper stage
+    presses = 1  # staging key presses so far (the first one lit the booster)
+    seen_thrust = False  # burnout only counts after this stage produced thrust
+    last_press = sc.ut
+    lifted_off = False
     t0 = sc.ut
     while True:
         alt = flight.mean_altitude
@@ -295,16 +312,31 @@ def cmd_fly(args: argparse.Namespace) -> None:
         vessel.control.throttle = (
             0.0 if apo >= args.target_ap else (args.max_q_throttle if q >= 10_000.0 else 1.0)
         )
-        if vessel.available_thrust <= 0.0 and staged < 1:
-            vessel.control.activate_next_stage()  # drop the booster, light the Terrier
-            staged += 1
-            model.attached = list(model.stages[:1])  # mirror the game: upper stage only
-            model.active_idx = 0
+        thrust_now = vessel.available_thrust
+        if thrust_now > 0.0:
+            if presses >= 2 and staged == 0:
+                staged = 1  # upper stage lit: the booster is gone
+                model.attached = list(model.stages[:1])  # mirror the game: upper stage only
+                model.active_idx = 0
+            seen_thrust = True
+        elif presses < 4 and (seen_thrust or (presses >= 2 and sc.ut - last_press > 1.5)):
+            # Burnout -> stage. If decoupler and Terrier sit in separate stages in the VAB, a
+            # single press only decouples: press again (at most 3 presses after liftoff).
+            vessel.control.activate_next_stage()
+            presses += 1
+            seen_thrust = False
+            last_press = sc.ut
         drag_vec = flight.drag
         aoa = flight.angle_of_attack
         mach = flight.mach
         rho = flight.atmosphere_density
         sim = sim_drag_newton(model, rho, speed, mach, aoa) if rho > 0 else 0.0
+        # Probe: KSP's simulate_aerodynamic_force_at at the real state should equal the measured
+        # aerodynamic force; if it does, the pad-based `aero` grid is trustworthy.
+        probe = flight.simulate_aerodynamic_force_at(
+            kerbin, vessel.position(ref), vel, vessel.rotation(ref)
+        )
+        measured = v_norm(flight.aerodynamic_force)
         log.append(
             {
                 "t": sc.ut - t0,
@@ -324,9 +356,17 @@ def cmd_fly(args: argparse.Namespace) -> None:
                 "sim_drag_n": sim,
                 "phase": phase,
                 "drag_ratio": v_norm(drag_vec) / sim if sim > 0 else None,
+                "ksp_aero_force_n": measured,
+                "probe_aero_force_n": v_norm(probe),
+                "probe_ratio": v_norm(probe) / measured if measured > 1.0 else None,
             }
         )
-        if alt > 70_000.0 or (alt < 50.0 and sc.ut - t0 > 30.0):
+        lifted_off = lifted_off or alt > 200.0
+        elapsed = sc.ut - t0
+        if alt > 70_000.0:
+            break
+        if (lifted_off and alt < 50.0) or (not lifted_off and elapsed > 60.0) or elapsed > 900.0:
+            print("flight ended early: crashed, never lifted off, or timed out")
             break
         time.sleep(args.period)
     vessel.control.throttle = 0.0
@@ -336,10 +376,21 @@ def cmd_fly(args: argparse.Namespace) -> None:
         "max_q_alt_m": maxq["alt_m"],
         "max_g": max(r["g_force"] for r in log),
         "drag_ratio": ratio_summary([r for r in log if r["q_pa"] > 1000.0], "drag_ratio"),
+        "probe_ratio": ratio_summary([r for r in log if r["q_pa"] > 1000.0], "probe_ratio"),
         "samples": len(log),
     }
     print("summary:", json.dumps(summary, indent=1))
-    print("saved", save("flight", {"args": vars(args), "log": log, "summary": summary}))
+    print(
+        "saved",
+        save(
+            "flight",
+            {
+                "args": {k: v for k, v in vars(args).items() if k != "func"},
+                "log": log,
+                "summary": summary,
+            },
+        ),
+    )
 
 
 def main() -> None:

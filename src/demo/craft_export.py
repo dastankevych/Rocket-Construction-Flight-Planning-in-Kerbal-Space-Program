@@ -95,13 +95,14 @@ class KspInstall:
         x, y, z = floats(raw)[:3]
         return (x * scale, y * scale, z * scale)
 
-    def body(self, cname: str) -> list[str]:
+    def body(self, cname: str, *, empty: bool = False) -> list[str]:
         block = self.templates.get(cname) or self.templates.get(TEMPLATE_FALLBACK.get(cname, ""))
-        return sanitize(block or [])
+        return sanitize(block or [], empty=empty)
 
 
-def sanitize(lines: list[str]) -> list[str]:
-    """Neutralize per-craft settings in template module state and refill every resource."""
+def sanitize(lines: list[str], *, empty: bool = False) -> list[str]:
+    """Neutralize per-craft settings in template module state and refill every resource
+    (or, with `empty`, drain it: the payload proxy must weigh exactly its catalog mass)."""
     out = []
     for line in lines:
         stripped = line.strip()
@@ -110,9 +111,9 @@ def sanitize(lines: list[str]) -> list[str]:
             line = line[: len(line) - len(line.lstrip())] + f"{key} = {SANITIZE[key]}"
         out.append(line)
     text = "\n".join(out)
-    text = re.sub(  # inside each RESOURCE node: amount := maxAmount
+    text = re.sub(  # inside each RESOURCE node: amount := maxAmount (or 0)
         r"(RESOURCE\s*\n\s*\{[^{}]*?\bamount = )([^\n]+)([^{}]*?\bmaxAmount = )([^\n]+)",
-        lambda m: f"{m.group(1)}{m.group(4)}{m.group(3)}{m.group(4)}",
+        lambda m: f"{m.group(1)}{'0' if empty else m.group(4)}{m.group(3)}{m.group(4)}",
         text,
     )
     return text.splitlines()
@@ -301,7 +302,8 @@ def rocket_to_craft(
         if p.radial:
             lines.append(f"\tsrfN = srfAttach,{p.parent.ref}")
         lines += p.attn
-        lines += ksp.body(p.cname)
+        # The payload proxy (a command pod) flies empty: its mass must equal the payload token's.
+        lines += ksp.body(p.cname, empty=p.token in PAYLOAD_CATALOG)
         lines.append("}")
     return "\n".join(lines) + "\n"
 

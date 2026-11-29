@@ -64,10 +64,11 @@ def test_reference_craft_layout_and_staging(ksp) -> None:
     )
     fins = [p for p in parts if value(p, "part").startswith("basicFin")]
     assert all(len([v for k, v in f["values"] if k == "sym"]) == 3 for f in fins)
-    # Templates are sanitized: tanks full, limiters off.
+    # Templates are sanitized: tanks full (payload proxy empty), limiters off.
     for p in parts:
+        payload = value(p, "part").startswith("mk1pod")
         for res in children(p, "RESOURCE"):
-            assert value(res, "amount") == value(res, "maxAmount")
+            assert value(res, "amount") == ("0" if payload else value(res, "maxAmount"))
         for mod in children(p, "MODULE"):
             if value(mod, "thrustPercentage") is not None:
                 assert value(mod, "thrustPercentage") == "100"

@@ -29,7 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from simulator.atmosphere import density, mach_drag_multiplier
+from simulator.atmosphere import density_and_sound, mach_drag_multiplier, pressure_atm
 from simulator.constants import KERBIN_CONSTANTS, KSC_LAUNCH_SITE, SIM_PARAMS
 from simulator.mission import (
     DesignError,
@@ -69,9 +69,6 @@ from simulator.parts import PAYLOAD_CATALOG
 from simulator.vehicle import G0, Vehicle
 
 ATM_HEIGHT = KERBIN_CONSTANTS["ATM_HEIGHT_M"]
-_RHO_0 = KERBIN_CONSTANTS["RHO_0"]
-_SCALE_H = KERBIN_CONSTANTS["SCALE_HEIGHT_M"]
-_A_SOUND = SIM_PARAMS["SPEED_OF_SOUND_MS"]
 _FLIP_MIN_Q_PA = SIM_PARAMS["FLIP_MIN_Q_PA"]
 
 
@@ -143,13 +140,13 @@ def _accel(r: Vec3, v: Vec3, m: float, thrust: Vec3, cda: float) -> Vec3:
     ax, ay, az = k * rx, k * ry, k * rz
     alt = rn - R_KERBIN
     if alt < ATM_HEIGHT and cda > 0.0:
-        rho = _RHO_0 if alt <= 0.0 else _RHO_0 * math.exp(-alt / _SCALE_H)
+        rho, sound = density_and_sound(alt)
         vsx = v[0] + OMEGA_KERBIN * ry
         vsy = v[1] - OMEGA_KERBIN * rx
         vsz = v[2]
         sp = math.sqrt(vsx * vsx + vsy * vsy + vsz * vsz)
         if sp > 0.0:
-            f = -0.5 * rho * sp * cda * mach_drag_multiplier(sp / _A_SOUND) / (1000.0 * m)
+            f = -0.5 * rho * sp * cda * mach_drag_multiplier(sp / sound) / (1000.0 * m)
             ax += f * vsx
             ay += f * vsy
             az += f * vsz
@@ -307,8 +304,8 @@ class _Flight:
         rn = v_norm(r)
         alt = rn - R_KERBIN
         up = (r[0] / rn, r[1] / rn, r[2] / rn)
-        rho = density(alt)
-        p_atm = rho / _RHO_0
+        rho, sound = density_and_sound(alt)
+        p_atm = pressure_atm(alt)
         vs = surface_velocity(r, v)
         speed = v_norm(vs)
         q = 0.5 * rho * speed * speed
@@ -395,7 +392,7 @@ class _Flight:
         cda = veh.drag_cd() * veh.frontal_area_m2()
         thrust_vec = v_scale(self.att, thrust)
         if speed > 0.0:
-            mach_mult = mach_drag_multiplier(speed / _A_SOUND)
+            mach_mult = mach_drag_multiplier(speed / sound)
             drag_vec = v_scale(vs, -0.5 * rho * speed * cda * mach_mult / 1000.0)
         else:
             drag_vec = (0.0, 0.0, 0.0)
@@ -467,7 +464,7 @@ class _Flight:
     def _launch_checks(self) -> None:
         r = self.r
         rn = v_norm(r)
-        thrust, *_ = self.veh.propulsion(density(self.alt) / _RHO_0, 1.0)
+        thrust, *_ = self.veh.propulsion(pressure_atm(self.alt), 1.0)
         weight = self.veh.mass_t * MU / (rn * rn)
         self.launch_twr = thrust / weight
         if self.launch_twr < 1.0:
@@ -525,7 +522,7 @@ class _Flight:
 
             # Throttle law: Max-Q limit, taper into target Ap, MECO, re-light if drag lowers Ap.
             ap = apoapsis_altitude(r, v)
-            q = 0.5 * density(alt) * v_dot(vs, vs)
+            q = 0.5 * density_and_sound(alt)[0] * v_dot(vs, vs)
             throttle = maxq_throttle if q >= SIM_PARAMS["MAX_Q_ZONE_PA"] else 1.0
             margin = SIM_PARAMS["AP_RESUME_MARGIN_M"] if meco else 0.0
             if ap >= target_ap - margin:

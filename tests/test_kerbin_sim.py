@@ -15,14 +15,25 @@ from pathlib import Path
 
 import pytest
 
-from simulator.atmosphere import density, mach_drag_multiplier, pressure_atm
+from simulator.atmosphere import (
+    _BASES,
+    density,
+    kerbin_pressure_temperature,
+    mach_drag_multiplier,
+    pressure_atm,
+    pressure_pa,
+    speed_of_sound,
+    temperature_k,
+)
 from simulator.constants import (
     ERROR_CODES,
+    KERBIN_ATMOSPHERE,
     KERBIN_CONSTANTS,
     KSC_LAUNCH_SITE,
     SIM_ERROR_CODES,
     SIM_EXTRA_ERROR_CODES,
     SIM_PARAMS,
+    USSA1976_LAYERS,
 )
 from simulator.kerbin_sim import format_flight_log, simulate_mission
 from simulator.mission import DesignError, parse_mission
@@ -134,9 +145,30 @@ def test_kepler_propagation_closes_orbit_and_finds_apoapsis() -> None:
     assert energy(r_ap, v_ap) == pytest.approx(energy(r0, v0), rel=1e-9)
 
 
-def test_atmosphere_follows_reference_model() -> None:
-    assert density(0.0) == pytest.approx(KERBIN_CONSTANTS["RHO_0"])
-    assert density(5_600.0) == pytest.approx(KERBIN_CONSTANTS["RHO_0"] / math.e)
+def test_atmosphere_is_ksp_ussa1976_scaled_by_0_8() -> None:
+    # USSA 1976 layer base pressures come out of the layer equations exactly.
+    expected_bases = [101_325.0, 22_632.06, 5_474.889, 868.0187, 110.9063, 66.93887, 3.956420]
+    assert [b[3] for b in _BASES] == pytest.approx(expected_bases, rel=1e-5)
+    # KSP wiki anchors: sea level 101 325 Pa / 288.15 K / 1.225 kg/m^3, minimum 186.95 K.
+    assert density(0.0) == pytest.approx(KERBIN_CONSTANTS["RHO_0"], rel=1e-4)
+    assert temperature_k(0.0) == pytest.approx(288.15)
+    assert temperature_k(69_000.0) == pytest.approx(186.95, abs=0.01)
+    assert speed_of_sound(0.0) == pytest.approx(340.3, abs=0.1)
+    # Tropopause: Earth 11 km geopotential -> Kerbin ~8.8 km; cold air is denser than the
+    # exponential approximation even though pressure is close.
+    assert temperature_k(10_000.0) == pytest.approx(216.65, abs=0.01)
+    assert speed_of_sound(10_000.0) == pytest.approx(295.1, abs=0.1)
+    assert pressure_pa(2_500.0) == pytest.approx(69_015.0, rel=1e-3)
+    rho0, scale_h = KERBIN_CONSTANTS["RHO_0"], KERBIN_CONSTANTS["SCALE_HEIGHT_M"]
+    expo_10km = rho0 * math.exp(-10_000.0 / scale_h)
+    assert density(10_000.0) / expo_10km == pytest.approx(1.40, abs=0.02)
+    for h in (5_000.0, 10_000.0, 20_000.0, 40_000.0):  # pressure within ~10% of the exponential
+        assert pressure_pa(h) / (101_325.0 * math.exp(-h / 5_600.0)) == pytest.approx(1.0, abs=0.12)
+    # The tabulated lookup matches the exact equations.
+    for h in (123.0, 7_777.0, 33_333.0, 61_234.0):
+        p, t = kerbin_pressure_temperature(h)
+        assert pressure_pa(h) == pytest.approx(p, rel=1e-4)
+        assert temperature_k(h) == pytest.approx(t, rel=1e-4)
     assert density(70_000.0) == 0.0
     assert pressure_atm(0.0) == pytest.approx(1.0)
     assert pressure_atm(80_000.0) == 0.0
@@ -436,6 +468,16 @@ def test_sim_params_match_reference_doc() -> None:
     )
     for code in SIM_EXTRA_ERROR_CODES:
         assert f"`{code}`" in doc
+    atmo = doc[doc.index("**Атмосфера (как в KSP 1.x") : doc.index("### 4.2.")]
+
+    def fmt(x: float) -> str:
+        return f"{x:,.0f}".replace(",", " ") if x >= 1000 else f"{x:g}"
+
+    for h_b, t_b, lapse in USSA1976_LAYERS:
+        assert f"| `{fmt(h_b)}` | `{t_b:g}` |" in atmo, (h_b, t_b)
+        assert (f"`{lapse:+g}`" if lapse > 0 else f"`{lapse:g}`") in atmo
+    assert f"`{KERBIN_ATMOSPHERE['HEIGHT_SCALE']:g}`" in atmo
+    assert "`M = 0.0289644" in atmo and "`R = 8.31432" in atmo and "`γ = 1.4`" in atmo
 
 
 def test_every_emitted_code_is_known() -> None:

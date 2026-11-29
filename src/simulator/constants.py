@@ -48,6 +48,31 @@ SIM_EXTRA_ERROR_CODES: tuple[str, ...] = (
 )
 SIM_ERROR_CODES: tuple[str, ...] = (*ERROR_CODES, *SIM_EXTRA_ERROR_CODES)
 
+# Kerbin atmosphere as modelled by KSP 1.x: US Standard Atmosphere 1976 against geometric height,
+# all heights multiplied by 0.8 (docs/08 section 4.1). The exponential RHO_0 / SCALE_HEIGHT_M pair
+# above is the hand-calculation approximation; kerbin_sim uses this model.
+KERBIN_ATMOSPHERE: dict[str, float] = {
+    "HEIGHT_SCALE": 0.8,                 # Kerbin altitude = 0.8 * Earth geometric altitude
+    "SEA_LEVEL_PRESSURE_PA": 101_325.0,  # 1 atm
+    "MOLAR_MASS_KG_MOL": 0.0289644,      # USSA 1976 air
+    "GAS_CONSTANT_J_MOL_K": 8.31432,     # USSA 1976 universal gas constant
+    "ADIABATIC_INDEX": 1.4,              # Diatomic air (speed of sound)
+    "USSA_G0": 9.80665,                  # USSA 1976 reference gravity (pressure equations only)
+    "USSA_EARTH_RADIUS_M": 6_356_766.0,  # USSA 1976 geopotential reference radius
+    "USSA_TOP_GEOPOTENTIAL_M": 84_852.0, # Top of the tabulated USSA 1976 layers
+}
+
+# USSA 1976 layers: (base geopotential height m, base temperature K, lapse rate K/m).
+USSA1976_LAYERS: tuple[tuple[float, float, float], ...] = (
+    (0.0, 288.15, -0.0065),
+    (11_000.0, 216.65, 0.0),
+    (20_000.0, 216.65, 0.001),
+    (32_000.0, 228.65, 0.0028),
+    (47_000.0, 270.65, 0.0),
+    (51_000.0, 270.65, -0.0028),
+    (71_000.0, 214.65, -0.002),
+)
+
 # Launch site: Kerbal Space Center launchpad (KSP stock values).
 KSC_LAUNCH_SITE: dict[str, float] = {
     "LATITUDE_DEG": -0.0972,       # KSC launchpad latitude, deg
@@ -62,7 +87,6 @@ SIM_PARAMS: dict[str, float] = {
     "MAX_FLIGHT_TIME_S": 3_600.0,        # Hard cap on simulated mission time, s
     "TELEMETRY_INTERVAL_S": 5.0,         # Dense telemetry sampling period in active phases, s
     # --- Aerodynamics ---
-    "SPEED_OF_SOUND_MS": 340.3,          # Isothermal atmosphere (288.15 K) implied by RHO_0
     "DRAG_CD_BASE": 0.50,                # calib: blunt 1.25m/2.5m stack drag coefficient
     "NOSECONE_DRAG_FACTOR": 0.65,        # NOSECONE_AERO: -35% drag coefficient (docs/08 2.4)
     "DEFAULT_STACK_AREA_M2": 1.2,        # Frontal area when no tank defines it (1.25m payload)

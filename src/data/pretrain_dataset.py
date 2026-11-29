@@ -25,6 +25,7 @@ from tqdm import tqdm
 from simulator.constants import (
     ERROR_CODES,
     KERBIN_CONSTANTS,
+    RETIRED_ERROR_CODES,
     STRUCTURAL_SPECIAL_TOKENS,
     SYMMETRY_TOKENS,
 )
@@ -127,7 +128,7 @@ def generate_ksp_terms_sections() -> list[str]:
         "Structural Protocol Tokens: "
         + " ".join(STRUCTURAL_SPECIAL_TOKENS)
         + "\nFailure & Diagnostic Error Codes: "
-        + " ".join(ERROR_CODES)
+        + " ".join(c for c in ERROR_CODES if c not in RETIRED_ERROR_CODES)
         + "\nSymmetry Modifiers (applied to preceding part token): "
         + " ".join(f"{tok}={mult}x" for tok, mult in SYMMETRY_TOKENS.items())
     )

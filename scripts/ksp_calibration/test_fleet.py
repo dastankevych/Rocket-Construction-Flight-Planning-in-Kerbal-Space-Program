@@ -84,7 +84,10 @@ FLEET: dict[str, tuple[str, dict, dict, dict, str | None]] = {
         "ERR_CRASH",
     ),
     "KSPSIM_SRB": (
-        "two Hammer SRBs strapped to the booster: G-load blows past a 3 g crew limit",
+        (
+            "two Hammer SRBs strapped to the booster (TWR 3.4): already at 33 kPa when the "
+            "14 deg kick comes at 1 km, it tumbles"
+        ),
         rocket(
             booster=[
                 "DECOUPLER",
@@ -97,8 +100,8 @@ FLEET: dict[str, tuple[str, dict, dict, dict, str | None]] = {
             ]
         ),
         plan(),
-        mission(max_g=3.0),
-        "ERR_G_LIMIT",
+        mission(),
+        "ERR_AERO_FLIP",
     ),
     "KSPSIM_LOWTWR": (
         "Terrier as the first-stage engine: TWR < 1, never leaves the pad",

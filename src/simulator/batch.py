@@ -22,7 +22,7 @@ Reward (docs/07 section 3), with two guards so a valid rocket never scores below
     flew and failed (flip, spin, crash, short dV ...)   -1 .. +1 by progress (altitude, speed)
     stable orbit but wrong altitude / inclination       +2 - penalty, penalty capped at 1
     mission achieved                                    +10 (+ efficiency bonus if no violation)
-    max_g / budget / launch-mass violation              -2.5 on top
+    budget / launch-mass violation                      -2.5 on top (no G-limit: KSP has none)
     any valid design is floored at VALID_FLOOR (-2.9) > -3.0
 """
 
@@ -61,7 +61,7 @@ REWARD_PARAMS: dict[str, float] = {
     "EFFICIENCY_MASS": 1.0,
     "VALID_FLOOR": -2.9,  # any parseable, valid design scores above invalid output
 }
-_VIOLATIONS = ("ERR_G_LIMIT", "ERR_BUDGET", "ERR_MASS_LIMIT")
+_VIOLATIONS = ("ERR_BUDGET", "ERR_MASS_LIMIT")
 
 
 class AnswerParseError(ValueError):

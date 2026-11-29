@@ -24,10 +24,10 @@ SYMMETRY_TOKENS: dict[str, int] = {
     "SYM_X8": 8,
 }
 
-# Simulator and reasoning failure codes.
+# Simulator and reasoning failure codes. Append-only: the list feeds the tokenizer's atomic tokens.
 ERROR_CODES: tuple[str, ...] = (
     "ERR_LOW_TWR",
-    "ERR_G_LIMIT",
+    "ERR_G_LIMIT",  # retired (KSP has no G-limit): kept only so token ids stay stable
     "ERR_AERO_FLIP",
     "ERR_ROLL_SPIN",
     "ERR_NO_CONTROL",
@@ -47,6 +47,7 @@ SIM_EXTRA_ERROR_CODES: tuple[str, ...] = (
     "ERR_INVALID_DESIGN",  # Unknown/forbidden part, missing payload, malformed rocket or plan
 )
 SIM_ERROR_CODES: tuple[str, ...] = (*ERROR_CODES, *SIM_EXTRA_ERROR_CODES)
+RETIRED_ERROR_CODES: tuple[str, ...] = ("ERR_G_LIMIT",)  # never emitted; reserved tokens only
 
 # Kerbin atmosphere as modelled by KSP 1.x: US Standard Atmosphere 1976 against geometric height,
 # all heights multiplied by 0.8 (docs/08 section 4.1). The exponential RHO_0 / SCALE_HEIGHT_M pair
@@ -191,7 +192,7 @@ SIM_PARAMS: dict[str, float] = {
     "STABLE_FLIP_Q_SIN_ALPHA_PA": 4_000.0,  # calib: q*sin(AoA) a finned (stable) rocket survives
     "FLIP_MIN_Q_PA": 2_000.0,            # calib: below this q (~30 km+) stacks drift, never tumble
     "REACTION_WHEEL_TORQUE_KNM": 5.0,    # Small Inline Reaction Wheel torque (KSP stock), kN*m
-    "COMMAND_POD_TORQUE_KNM": 1.0,       # calib: built-in pod wheel (holds, cannot steer)
+    "COMMAND_POD_TORQUE_KNM": 5.0,       # Mk1 pod built-in wheel (KSP stock); holds, never steers
     "CONTROL_LEVER_M": 4.0,              # calib: lever converting wheel torque into side force, m
     "NO_CONTROL_MAX_ERR_DEG": 10.0,      # Attitude error in air w/o authority -> ERR_NO_CONTROL
     "ROLL_DISTURB_DPS2_PER_KPA_FIN": 0.75,  # calib: roll accel per kPa of q per asymmetric fin

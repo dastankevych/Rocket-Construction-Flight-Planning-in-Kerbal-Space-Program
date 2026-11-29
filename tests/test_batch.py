@@ -28,7 +28,7 @@ BOOSTER = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"]
 MISSION = {
     "payload": {"mass_t": 1.2},
     "milestones": [{"type": "ORBIT", "body": "KERBIN", "alt_km": 85, "inc_deg": 0}],
-    "constraints": {"max_g": 3.5},
+    "constraints": {},
 }
 PLAN = {
     "launch_azimuth_deg": 90,
@@ -74,10 +74,17 @@ def test_reward_tiers_are_ordered_and_invalid_output_is_strictly_worst() -> None
     assert pad["verdict"] == "ERR_LOW_TWR"
     assert pad["reward"] == REWARD_PARAMS["NO_LIFTOFF"]
 
-    srb = rocket(booster=[*BOOSTER, "SRB_HAMMER", "SYM_X2"])
-    g_limit = reward(m=mission(max_g=2.0), r=srb)
-    assert g_limit["verdict"] == "ERR_G_LIMIT"
-    assert g_limit["reward"] >= REWARD_PARAMS["VALID_FLOOR"]
+    # KSP has no G-limit: a legacy max_g constraint is ignored, never scored as a violation.
+    srb = reward(m=mission(max_g=2.0), r=rocket(booster=[*BOOSTER, "SRB_HAMMER", "SYM_X2"]))
+    assert srb["verdict"] != "ERR_G_LIMIT" and srb["max_g"] > 2.0
+    assert -1.0 <= srb["reward"] <= REWARD_PARAMS["SUCCESS"]
+
+    # No lift-off (-1.5) plus a budget violation (-2.5) would undercut invalid output: floored.
+    broke = reward(
+        m=mission(max_budget=1_000),
+        r=rocket(booster=["DECOUPLER", "TANK_FLT800", "ENG_TERRIER"]),
+    )
+    assert broke["reward"] == REWARD_PARAMS["VALID_FLOOR"]
 
     invalid = [
         evaluate(MISSION, completion="no answer at all"),
@@ -85,7 +92,7 @@ def test_reward_tiers_are_ordered_and_invalid_output_is_strictly_worst() -> None
         evaluate(mission(), completion=answer(rocket(), {**PLAN, "initial_pitch_deg": 120})),
     ]
     assert all(row["reward"] == REWARD_PARAMS["INVALID"] for row in invalid)
-    valid = [success, budget, mismatch, flip, pad, g_limit]
+    valid = [success, budget, mismatch, flip, pad, srb, broke]
     assert max(r["reward"] for r in invalid) < min(r["reward"] for r in valid)
     assert pad["reward"] < flip["reward"] < mismatch["reward"] < success["reward"]
 
@@ -104,7 +111,7 @@ def test_reward_guards_hold_at_the_extremes() -> None:
         success=False,
         status="FAILED",
         error_code="ERR_BUDGET",
-        violations=("ERR_BUDGET", "ERR_G_LIMIT"),
+        violations=("ERR_BUDGET", "ERR_MASS_LIMIT"),
         launch_twr=0.5,
     )
     assert compute_reward(MISSION, worst_valid) == REWARD_PARAMS["VALID_FLOOR"]

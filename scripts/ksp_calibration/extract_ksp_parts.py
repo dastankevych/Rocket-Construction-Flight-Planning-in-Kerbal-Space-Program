@@ -18,11 +18,12 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from demo.ksp_files import DEFAULT_KSP, children, floats, parse_confignode, value, values
-from simulator.constants import KSP_DRAG_CURVES, KSP_DRAG_GLOBALS
+from simulator.constants import KSP_DRAG_CURVES, KSP_DRAG_GLOBALS, SIM_PARAMS
 from simulator.parts import KSP_DRAG_CUBES, KSP_PART_LENGTH_M, KSP_PARTS_CATALOG
 
 # KSP resource densities, t per unit.
 DENSITY = {"LiquidFuel": 0.005, "Oxidizer": 0.005, "SolidFuel": 0.0075, "Ablator": 0.001}
+FIXED_RESOURCES = {"Ablator"}  # heat-shield ablator: only burns off in reentry heating
 TITLES = {
     "TANK_FLT100": "FL-T100 Fuel Tank", "TANK_FLT200": "FL-T200 Fuel Tank",
     "TANK_FLT400": "FL-T400 Fuel Tank", "TANK_FLT800": "FL-T800 Fuel Tank",
@@ -70,11 +71,15 @@ def check_catalog(parts: dict[str, dict]) -> list[str]:
             issues.append(f"{token}: not found in GameData")
             continue
         dry = float(value(part, "mass", "nan"))
-        fuel = sum(
-            float(value(r, "maxAmount", value(r, "amount", "0")))
-            * DENSITY.get(value(r, "name"), 0.0)
-            for r in children(part, "RESOURCE")
-        )
+        fuel = 0.0
+        for r in children(part, "RESOURCE"):
+            t = float(value(r, "maxAmount", value(r, "amount", "0"))) * DENSITY.get(
+                value(r, "name"), 0.0
+            )
+            if value(r, "name") in FIXED_RESOURCES:
+                dry += t  # carried, never burned on ascent: part of the fixed mass
+            else:
+                fuel += t
         got = {"m_dry": dry, "m_wet": dry + fuel, "cost": float(value(part, "cost", "nan"))}
         for mod in children(part, "MODULE"):
             mname = value(mod, "name")
@@ -159,6 +164,34 @@ def check_physics(ksp: Path) -> list[str]:
     return issues
 
 
+def check_torques(ksp: Path) -> list[str]:
+    """Reaction-wheel torques in SIM_PARAMS vs the stock parts they stand for."""
+    wanted = {  # payloads fly as a Mk1 pod in the game (demo.craft_export)
+        "COMMAND_POD_TORQUE_KNM": "Command/mk1pod_v2/mk1pod_v2.cfg",
+        "REACTION_WHEEL_TORQUE_KNM": "Command/inlineReactionWheel/inlineReactionWheel.cfg",
+    }
+    issues = []
+    for key, rel in wanted.items():
+        cfg = ksp / "GameData" / "Squad" / "Parts" / rel
+        if not cfg.exists():
+            issues.append(f"{key}: {rel} not found")
+            continue
+        torque = None
+        for name, part in parse_confignode(cfg.read_text(encoding="utf-8-sig", errors="replace"))[
+            "nodes"
+        ]:
+            if name != "PART":
+                continue
+            for mod in children(part, "MODULE"):
+                if value(mod, "name") == "ModuleReactionWheel":
+                    torque = float(value(mod, "PitchTorque", "nan"))
+        if torque is None:
+            issues.append(f"{key}: no ModuleReactionWheel in {rel}")
+        elif abs(torque - SIM_PARAMS[key]) > 1e-9:
+            issues.append(f"{key}: ours {SIM_PARAMS[key]} vs KSP {torque} kN*m")
+    return issues
+
+
 def main() -> None:
     ksp = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_KSP
     build_file = ksp / "buildID64.txt"
@@ -172,6 +205,7 @@ def main() -> None:
         "catalog (docs/08 section 2)": check_catalog(parts),
         "drag cubes & lengths (section 4.7)": check_cubes(parts, load_cubes(ksp)),
         "Physics.cfg drag (section 4.6)": check_physics(ksp),
+        "reaction-wheel torques (section 3)": check_torques(ksp),
     }
     for title, issues in sections.items():
         print(f"\n== {title}: {'OK' if not issues else f'{len(issues)} difference(s)'}")

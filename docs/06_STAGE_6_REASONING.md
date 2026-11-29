@@ -13,7 +13,7 @@
 1. Разложить задачу и посчитать требования.
 2. Собрать **Черновик №1** (задействуя наши вшитые физические слои №5 и №6 для точного подсчёта масс, $TWR$ и $\Delta v$!).
 3. Предугадать, как этот черновик поведёт себя в 3D-полёте.
-4. Если обнаружена проблема (`ERR_G_LIMIT`, `ERR_AERO_FLIP`, `ERR_INC_MISMATCH`, перерасход бюджета) — написать **`[BACKTRACK]`**, исправить конструкцию или план полёта в **Черновике №2**, перепроверить и только потом выдать финальный JSON.
+4. Если обнаружена проблема (`ERR_AERO_FLIP`, `ERR_INC_MISMATCH`, `ERR_DV_SHORT`, перерасход бюджета) — написать **`[BACKTRACK]`**, исправить конструкцию или план полёта в **Черновике №2**, перепроверить и только потом выдать финальный JSON.
 
 *(Напоминание: это предполётное проектирование. Модель не крутит рули онлайн во время полёта — она составляет чертёж и план запусков двигателей, но «проигрывает» этот полёт у себя в черновике).*
 
@@ -51,7 +51,6 @@
 * **25% — Ошибка в плане полёта (1 откат):**
   * Стартовали строго на Восток (`90°`) вместо нужного азимута под наклонение `inc_deg` (`ERR_INC_MISMATCH`) $\to$ пересчёт `launch_azimuth_deg`.
   * Слишком ранний/резкий разворот (`ERR_AERO_FLIP` или падение) $\to$ корректировка `gravity_turn_start_m` и `initial_pitch_deg`.
-  * Превышена перегрузка `max_g` в зоне Max-Q $\to$ снижение `max_q_throttle_pct`.
 * **10% — Цепная починка (2 отката подряд):**
   * Например: сначала не хватило $\Delta v$ $\to$ добавили большой бак $\to$ упал $TWR < 1.1$ $\to$ второй `[BACKTRACK]` $\to$ поставили более мощный двигатель или перешли с SRB на дросселируемый ЖРД.
 
@@ -63,34 +62,35 @@
 
 ```text
 <think>
-[REQ] Orbit: 85x85km, Inc: 10.0 deg | Payload: 1.2t | MaxG: 3.5 | Budget: 12000
+[REQ] Orbit: 85x85km, Inc: 10.0 deg | Payload: 1.2t | Budget: 12000 | MaxMass: 24t
 [PLAN_REQ] Target dV ~ 3450 m/s. Launch azimuth = arcsin(cos(10 deg)) = 80 deg.
 
 [DRAFT_1]
-  Stage 2: PAYLOAD_1.2T + TANK_FLT200 + ENG_TERRIER [CALC]
-  -> m_wet=2.825t, m_dry=1.825t, cost=750, Isp=345s, dV_2=1479 m/s.
-  Stage 1: DECOUPLER + TANK_FLT800 + SRB_HAMMER + SYM_X2 [CALC]
-  -> m_start=14.87t, TWR_launch=2.71, dV_1=2180 m/s, total_cost=3550.
-  Total dV = 3659 m/s (>= 3450 OK).
-  Flight Plan: azimuth=80, turn_start=7000m, kick=10deg, max_q_throttle=100%.
+  Stage 2: PAYLOAD_1.2T + TANK_FLT400 + ENG_TERRIER [CALC]
+  -> m_wet=3.95t, m_dry=1.95t, cost=890, Isp=345s, dV_2=2389 m/s.
+  Stage 1: DECOUPLER + TANK_FLT800 + ENG_SWIVEL [CALC]
+  -> m_start=9.99t, TWR_launch=1.71, dV_1=1606 m/s, total_cost=3090 (<= 12000 OK).
+  Total dV = 3995 m/s (>= 3450 OK).
+  Flight Plan: azimuth=80, turn_start=1000m, kick=16deg, max_q_throttle=75%.
 
 [SIM_CHECK_1]
-  At alt=10.5km (Max-Q): G-load reaches 4.8G > limit 3.5G -> FAIL (ERR_G_LIMIT).
-  Diagnosis: SRB_HAMMER cannot be throttled down during Max-Q.
+  At alt=1.2km, right after the 16 deg kick: AoA 7.4 deg at Q=10.1 kPa,
+  overturning 9.8 kN > control 8.1 kN -> FAIL (ERR_AERO_FLIP).
+  Diagnosis: no fins, so nothing turns the nose back into the airflow; the 3 deg gimbal alone is too weak.
 
-[BACKTRACK] -> Swap non-throttleable SRB_HAMMER for liquid ENG_SWIVEL (with Gimbal 3 deg) + FINS_BASIC + SYM_X4, and throttle down to 75% at Max-Q.
+[BACKTRACK] -> Add FINS_BASIC + SYM_X4 to the bottom of Stage 1 (+0.04t, +100 cost): the stack weathervanes.
 
 [DRAFT_2]
   Stage 2: PAYLOAD_1.2T + TANK_FLT400 + ENG_TERRIER [CALC]
   -> m_wet=3.95t, m_dry=1.95t, cost=890, dV_2=2389 m/s.
   Stage 1: DECOUPLER + TANK_FLT800 + ENG_SWIVEL + FINS_BASIC + SYM_X4 [CALC]
-  -> m_start=10.10t, TWR_launch=1.70, dV_1=1585 m/s, total_cost=4190 (<= 12000 OK).
-  Total dV = 3974 m/s (OK).
-  Flight Plan: azimuth=80, turn_start=7500m, kick=9deg, max_q_throttle=75%.
+  -> m_start=10.03t, TWR_launch=1.71, dV_1=1597 m/s, total_cost=3190 (<= 12000 OK).
+  Total dV = 3986 m/s (OK).
+  Flight Plan: azimuth=80, turn_start=1000m, kick=16deg, max_q_throttle=75%.
 
 [SIM_CHECK_2]
-  Max-Q G-load = 2.9G (<= 3.5G OK). Roll/Pitch stable.
-  MECO Ap = 85.4km. Stage 2 circularization at Ap -> Final Orbit: 85.1 x 84.8 km, Inc: 10.0 deg.
+  Max-Q = 28.2 kPa at 8.9 km, finned stack stable. Stage 1 separates at 18.0 km.
+  MECO Ap = 85.0km. Stage 2 circularization at Ap -> Final Orbit: 84.7 x 84.5 km, Inc: 10.0 deg.
   Verdict: PASS.
 </think>
 ```

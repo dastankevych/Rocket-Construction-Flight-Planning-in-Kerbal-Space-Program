@@ -70,7 +70,7 @@ pytest
 from simulator import simulate_mission, format_flight_log, launch_azimuth_for_inclination
 
 mission = {"payload": {"mass_t": 1.2}, "milestones": [{"type": "ORBIT", "body": "KERBIN", "alt_km": 85, "inc_deg": 10}],
-           "constraints": {"max_budget": 12000, "max_start_mass_t": 24.0, "max_g": 3.5}}
+           "constraints": {"max_budget": 12000, "max_start_mass_t": 24.0}}
 rocket = {"stages_top_down": [
     {"stage": 2, "parts": ["PAYLOAD_1.2T", "TANK_FLT400", "ENG_TERRIER"]},
     {"stage": 1, "parts": ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"]},
@@ -87,11 +87,11 @@ print(format_flight_log(result))                       # event-driven лог д�
 
 ### Калибровка по настоящей игре (KSP 1.12.5)
 
-* `python scripts/ksp_calibration/extract_ksp_parts.py ["путь/к/KSP"]` — сверяет каталог, drag-кубы и кривые `Physics.cfg` с установленной игрой (только чтение).
+* `python scripts/ksp_calibration/extract_ksp_parts.py ["путь/к/KSP"]` — сверяет каталог, drag-кубы, кривые `Physics.cfg` и моменты маховиков с установленной игрой (только чтение); все разделы должны быть `OK`.
 * `python scripts/ksp_calibration/krpc_calibrate.py atmosphere|aero|fly` — точечные замеры через kRPC 0.8: атмосфера Кербина; сила сопротивления KSP (`simulate_aerodynamic_force_at`) по сетке высота × Mach × угол атаки для ракеты `KSPSIM_REF` на стартовом столе; лог реального полёта. Результаты пишутся в `artifacts/calibration/`. Нужны мод kRPC в `GameData` и `pip install -e ".[ksp]"`.
-* `python scripts/ksp_calibration/make_test_crafts.py --save <песочница>` — собирает испытательный флот (`scripts/ksp_calibration/test_fleet.py`) в настоящие `.craft` (экспорт `src/demo/craft_export.py`) и кладёт их в VAB сейва: эталон, выходящий на орбиту, и ракеты, которые должны разбиться разными способами (без перьев, два пера, жёсткий кивок, SRB против лимита перегрузки, слабый TWR, нехватка `dV`, двигатель без gimbal). Затем `python scripts/ksp_calibration/krpc_calibrate.py fleet` запускает каждую в игре автопилотом симулятора и сравнивает исход с предсказанием `kerbin_sim`.
+* `python scripts/ksp_calibration/make_test_crafts.py --save <песочница>` — собирает испытательный флот (`scripts/ksp_calibration/test_fleet.py`) в настоящие `.craft` (экспорт `src/demo/craft_export.py`) и кладёт их в VAB сейва: эталон, выходящий на орбиту, и ракеты, которые должны разбиться разными способами (без перьев, два пера, жёсткий кивок, SRB с кивком на большом напоре, слабый TWR, нехватка `dV`, двигатель без gimbal). Затем `python scripts/ksp_calibration/krpc_calibrate.py fleet` запускает каждую в игре автопилотом симулятора и сравнивает исход с предсказанием `kerbin_sim`.
 
-`SimResult` содержит `status` (`ORBIT` / `ORBIT_MISMATCH` / `FAILED` / `INVALID`), первый код ошибки `error_code`, все нарушения `violations`, итоговую орбиту, `max_g`, `max_q`, стоимость, стартовую массу, остаток `dV`, события и телеметрию. Тесты: `pytest tests/test_kerbin_sim.py`.
+`SimResult` содержит `status` (`ORBIT` / `ORBIT_MISMATCH` / `FAILED` / `INVALID`), первый код ошибки `error_code`, все нарушения `violations`, итоговую орбиту, пиковую перегрузку `max_g` (только замер: предела перегрузки, как и в KSP, нет), `max_q`, стоимость, стартовую массу, остаток `dV`, события и телеметрию. Тесты: `pytest tests/test_kerbin_sim.py`.
 
 ### Запуск на кластере без игры (`simulator.batch`)
 
@@ -124,9 +124,9 @@ trainer = GRPOTrainer(..., reward_funcs=[make_grpo_reward()],
 | Невалидный ответ (JSON, неизвестная или запрещённая деталь, NaN, > 6 ступеней) | `-3.0` |
 | Не оторвалась от стола (стартовый TWR < 1) | `-1.5` |
 | Взлетела и погибла (переворот, вращение, падение, нехватка `dV`, ...) | от `-1` до `+1` по прогрессу (высота + горизонтальная скорость) |
-| Стабильная орбита, но не та высота или наклонение | от `+1` до `+2` (штраф ограничен 1) |
+| Стабильная орбита, но не та высота или наклонение | `+2 − 0.25` за каждую ширину допуска сверх допуска, штраф ограничен 1 (итого от `+1` до `+2`) |
 | Миссия выполнена | `+10` (+ бонус за экономию бюджета/массы) |
-| Нарушение `max_g` / бюджета / массы | ещё `-2.5`, но не ниже `-2.9` |
+| Превышен бюджет (`max_budget`) или стартовая масса (`max_start_mass_t`) | ещё `-2.5` (без бонуса), но не ниже `-2.9` |
 
 Ответ, на котором симулятор упал с исключением, тоже получает `-3`, но помечается `sim_exception: true` с трейсбеком: это баг симулятора, о нём нужно сообщить. Параметры награды лежат в `REWARD_PARAMS`. Тесты: `pytest tests/test_batch.py`.
 

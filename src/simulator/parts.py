@@ -216,8 +216,8 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         token="DECOUPLER",
         display_name="TD-12 Decoupler",
         category="decoupler",
-        m_wet=0.05,
-        m_dry=0.05,
+        m_wet=0.04,
+        m_dry=0.04,
         cost=200,
         role="Interstage decoupler separating spent lower stage",
     ),
@@ -252,8 +252,10 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         token="HEATSHIELD_1M",
         display_name="Heat Shield (1.25m)",
         category="recovery",
-        m_wet=0.20,
-        m_dry=0.20,
+        # KSP: 0.1 t shield + 200 units of ablator (0.2 t). Ablator only burns off during
+        # reentry heating, never on ascent, so it is fixed mass here, not propellant.
+        m_wet=0.30,
+        m_dry=0.30,
         cost=300,
         role="Required for safe atmospheric reentry on RETURN milestones",
     ),
@@ -375,9 +377,9 @@ KSP_DRAG_CUBES: dict[str, DragCube] = {
         sides=((0.0457, 0.9754), (0.0457, 0.2997), (0.5039, 0.9864), (0.5039, 0.9864)),
     ),
     "REACTION_WHEEL": DragCube(  # sasModule
-        top=(0.3063, 0.9467),
-        bottom=(0.3063, 0.9466),
-        sides=((0.1158, 0.7671), (0.1158, 0.7672), (0.1158, 0.7582), (0.1158, 0.7511)),
+        top=(0.3063, 0.9479),
+        bottom=(0.3063, 0.9478),
+        sides=((0.1158, 0.7677), (0.1158, 0.7677), (0.1158, 0.7657), (0.1158, 0.758)),
     ),
     "NOSECONE_AERO": DragCube(  # noseCone
         top=(1.213, 0.3225),
@@ -390,9 +392,9 @@ KSP_DRAG_CUBES: dict[str, DragCube] = {
         sides=((0.181, 0.468), (0.181, 0.468), (0.181, 0.4664), (0.181, 0.4695)),
     ),
     "PARACHUTE_MK16": DragCube(  # parachuteSingle
-        top=(0.2765, 0.6424),
+        top=(0.2765, 0.6425),
         bottom=(0.2765, 0.8647),
-        sides=((0.1569, 0.6558), (0.1569, 0.6558), (0.1612, 0.6492), (0.1612, 0.6764)),
+        sides=((0.1569, 0.6557), (0.1569, 0.6559), (0.1612, 0.6554), (0.1612, 0.6706)),
     ),
 }
 KSP_DRAG_CUBES_SHROUDED: dict[str, DragCube] = {

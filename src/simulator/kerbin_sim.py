@@ -15,7 +15,8 @@ Flight model
     apoapsis, flown closed-loop (KSP GetBurnVector), plus a small touch-up trim if needed.
 * 3D stability: rate-limited attitude, angle of attack vs gimbal / reaction-wheel authority
   (ERR_AERO_FLIP), asymmetric-fin roll disturbance (ERR_ROLL_SPIN), missing control authority
-  (ERR_NO_CONTROL), proper-acceleration G-meter (ERR_G_LIMIT). A finless stack survives only
+  (ERR_NO_CONTROL). Peak G (proper acceleration, like KSP's G-meter) is measured and reported
+  but never ends a flight: KSP has no G-limit. A finless stack survives only
   turns that keep q*AoA small; symmetric fins (x3+) on the bottom stage make it weathervane.
 * Known simplifications: no part geometry (CoM/CoP), no heating, no lift, single ORBIT milestone.
 
@@ -205,7 +206,6 @@ class _Flight:
         self.milestone: OrbitMilestone = mission.milestones[0]
         self.dt = dt
         self.record = record
-        self.max_g_limit = mission.constraints.max_g
         self.launch_twr = 0.0
 
         self.r, self.v = launch_site_state()
@@ -446,12 +446,6 @@ class _Flight:
             drag_vec = (0.0, 0.0, 0.0)
         g_load = v_norm(v_add(thrust_vec, drag_vec)) / (m * G0)
         self.max_g = max(self.max_g, g_load)
-        if self.max_g_limit is not None and g_load > self.max_g_limit:
-            raise _Abort(
-                "ERR_G_LIMIT",
-                f"G-load {g_load:.2f} g > limit {self.max_g_limit:.2f} g "
-                f"(stage {veh.active_stage_number}, Q={q / 1000:.1f} kPa)",
-            )
 
         self._sample(alt, vs, q, g_load, throttle if veh.active else 0.0, aoa)
 
@@ -467,16 +461,10 @@ class _Flight:
         self.r, self.v = _rk4(r, v, m, mdot, thrust_vec, weights, h)
         veh.burn(h, liq_mdot, srb_mdots)
         self.t += h
-        if powered and self.max_g_limit is not None:
-            # G peaks at the end of a burn (lightest vehicle): check the post-step mass too.
+        if powered:
+            # G peaks at the end of a burn (lightest vehicle): measure the post-step mass too.
             g_end = v_norm(v_add(thrust_vec, drag_vec)) / (max(m - mdot * h, 1e-9) * G0)
             self.max_g = max(self.max_g, g_end)
-            if g_end > self.max_g_limit:
-                raise _Abort(
-                    "ERR_G_LIMIT",
-                    f"G-load {g_end:.2f} g > limit {self.max_g_limit:.2f} g at burnout of stage "
-                    f"{veh.active_stage_number} (Q={q / 1000:.1f} kPa)",
-                )
 
         new_alt = self.alt
         self.max_alt = max(self.max_alt, new_alt)
@@ -808,8 +796,6 @@ def simulate_mission(
         flight_error = abort.code
         details.append(abort.detail)
         flight.event("FAIL", f"{abort.code}: {abort.detail}")
-        if abort.code == "ERR_G_LIMIT":
-            violations.append("ERR_G_LIMIT")
 
     if orbit is not None:
         ms = flight.milestone

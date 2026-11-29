@@ -54,7 +54,6 @@ class OrbitMilestone:
 class Constraints:
     max_budget: float | None = None
     max_start_mass_t: float | None = None
-    max_g: float | None = None
 
 
 @dataclass(frozen=True)
@@ -127,8 +126,7 @@ def parse_mission(data: Mapping[str, Any] | Mission) -> Mission:
     constraints = Constraints(
         max_budget=_opt_float(c, "max_budget"),
         max_start_mass_t=_opt_float(c, "max_start_mass_t"),
-        max_g=_opt_float(c, "max_g"),
-    )
+    )  # other keys (e.g. a legacy "max_g": KSP has no G-limit) are ignored
     avail = data.get("available_parts")
     return Mission(
         payload_mass_t=payload_mass,

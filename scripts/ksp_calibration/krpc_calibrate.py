@@ -269,7 +269,7 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
     Verdicts mirror kerbin_sim's codes: ORBIT, ERR_LOW_TWR, ERR_AERO_FLIP (AoA > 45 deg at
     q > 2 kPa), ERR_ROLL_SPIN (> 40 deg/s), ERR_NO_CONTROL (autopilot error > 10 deg for 5 s while
     powered), ERR_CRASH (impact or parts lost outside staging), ERR_DV_SHORT (out of propellant on
-    a suborbital path); ERR_G_LIMIT when G exceeds the mission's max_g. First failure wins.
+    a suborbital path). Peak G is logged, never judged (KSP has no G-limit). First failure wins.
     """
     vessel = active_vessel(sc, launch=True, craft=craft)
     for obj, name in (
@@ -291,7 +291,6 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
     kick = float(plan["initial_pitch_deg"])
     max_q_throttle = float(plan.get("max_q_throttle_pct", 100.0)) / 100.0
     target_alt = float(mission["milestones"][0]["alt_km"]) * 1000.0
-    max_g = mission.get("constraints", {}).get("max_g")
     model = Vehicle.from_rocket_json(rocket)
     ap.target_pitch_and_heading(90.0, azimuth)
     vessel.control.throttle = 1.0
@@ -392,8 +391,6 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
             ctrl_bad_since = (ctrl_bad_since or now) if bad else None
             if ctrl_bad_since is not None and now - ctrl_bad_since > 5.0:
                 fail("ERR_NO_CONTROL", f"autopilot error {ap.error:.0f} deg for 5 s")
-            if max_g is not None and lifted and g_now > max_g:
-                fail("ERR_G_LIMIT", f"G-load {g_now:.2f} g > {max_g} g")
             if presses >= 4 and thrust_now <= 0.0 and vessel.orbit.periapsis_altitude < 70_000.0:
                 fail("ERR_DV_SHORT", f"out of propellant, Ap={apo / 1000:.1f} km")
 
@@ -433,8 +430,6 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
     except Exception as exc:  # noqa: BLE001 - a destroyed vessel invalidates every kRPC handle
         if verdict is None:
             verdict, detail = "ERR_CRASH", f"vessel destroyed ({type(exc).__name__})"
-    if max_g is not None and verdict == "ORBIT" and max_g_seen > max_g:
-        verdict, detail = "ERR_G_LIMIT", f"max G {max_g_seen:.2f} > {max_g}"
     try:
         vessel.control.throttle = 0.0
         orbit = vessel.orbit

@@ -120,8 +120,8 @@ def test_parse_stage_tokens_with_symmetry_modifiers() -> None:
 
     # Paired radial SRBs: mass, thrust, cost double; Isp stays 195s
     srb2 = parse_stage_tokens(["DECOUPLER", "SRB_HAMMER", "SYM_X2"])
-    assert srb2.m_wet == pytest.approx(0.05 + 2 * 3.56)
-    assert srb2.m_dry == pytest.approx(0.05 + 2 * 0.75)
+    assert srb2.m_wet == pytest.approx(0.04 + 2 * 3.56)
+    assert srb2.m_dry == pytest.approx(0.04 + 2 * 0.75)
     assert srb2.thrust_asl == pytest.approx(2 * 197.9)
     assert srb2.thrust_vac == pytest.approx(2 * 227.0)
     assert srb2.isp_vac == pytest.approx(195.0)

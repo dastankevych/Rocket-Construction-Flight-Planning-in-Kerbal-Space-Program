@@ -72,7 +72,7 @@ STAGE1 = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"]
 MISSION = {
     "payload": {"mass_t": 1.2, "crew": 1},
     "milestones": [{"type": "ORBIT", "body": "KERBIN", "alt_km": 85, "inc_deg": 10.0}],
-    "constraints": {"max_budget": 12000, "max_start_mass_t": 24.0, "max_g": 3.5},
+    "constraints": {"max_budget": 12000, "max_start_mass_t": 24.0},
 }
 PLAN = {
     "launch_azimuth_deg": 80,  # docs formula: asin(cos(10 deg)) -- an inertial azimuth
@@ -104,7 +104,7 @@ def rocket(stage1: list[str] = STAGE1, stage2: list[str] = STAGE2) -> dict:
 def mission(**overrides) -> dict:
     m = copy.deepcopy(MISSION)
     for key, val in overrides.items():
-        if key in ("max_g", "max_budget", "max_start_mass_t"):
+        if key in ("max_budget", "max_start_mass_t"):
             if val is None:
                 m["constraints"].pop(key, None)
             else:
@@ -315,7 +315,7 @@ def test_reference_rocket_reaches_85km_orbit(reference_result) -> None:
     assert res.max_g < 3.5
     assert res.reached_space
     assert res.launch_twr == pytest.approx(1.7, abs=0.05)
-    assert res.cost == 3190 and res.start_mass_t == pytest.approx(10.04)
+    assert res.cost == 3190 and res.start_mass_t == pytest.approx(10.03)
     kinds = [e.kind for e in res.events]
     for kind in (
         "LIFTOFF",
@@ -430,14 +430,17 @@ def test_reaction_wheel_damps_roll_from_asymmetric_fins() -> None:
     assert res.error_code == "ERR_AERO_FLIP"
 
 
-def test_srb_boosters_break_low_g_limit_where_liquid_rocket_passes() -> None:
-    low_g = mission(max_g=3.0)
-    assert simulate_mission(low_g, rocket(), PLAN).success
+def test_peak_g_is_measured_but_never_ends_a_flight() -> None:
+    # KSP has no G-limit: a legacy "max_g" constraint is ignored, peak G is only reported.
+    legacy = copy.deepcopy(MISSION)
+    legacy["constraints"]["max_g"] = 1.0
+    res = simulate_mission(legacy, rocket(), PLAN)
+    assert res.success and res.violations == () and res.max_g > 1.0
     srb = rocket(
         ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "SRB_HAMMER", "SYM_X2", "FINS_BASIC", "SYM_X4"]
     )
-    res = simulate_mission(low_g, srb, PLAN)
-    assert res.error_code == "ERR_G_LIMIT" and "ERR_G_LIMIT" in res.violations
+    res = simulate_mission(legacy, srb, PLAN)
+    assert res.error_code != "ERR_G_LIMIT" and "ERR_G_LIMIT" not in res.violations
     assert res.max_g > 3.0
 
 
@@ -466,7 +469,7 @@ def test_underpowered_booster_cannot_leave_pad() -> None:
 
 def test_small_upper_stage_runs_out_of_delta_v() -> None:
     res = simulate_mission(
-        mission(max_g=None), rocket(stage2=["PAYLOAD_1.2T", "TANK_FLT100", "ENG_TERRIER"]), PLAN
+        MISSION, rocket(stage2=["PAYLOAD_1.2T", "TANK_FLT100", "ENG_TERRIER"]), PLAN
     )
     assert res.error_code == "ERR_DV_SHORT"
     assert res.dv_remaining_vac_ms == 0.0
@@ -488,11 +491,11 @@ def test_plan_without_circularization_ends_suborbital() -> None:
 
 def test_docs_late_gravity_turn_is_too_steep() -> None:
     # 9 deg at 7.5 km leaves the stack near-vertical: realistic KSP 1.x outcome is running dry.
-    # (With max_g 3.5 it trips the G-limit first: with KSP 1.12 drag the pod-topped booster burns
-    # out near F/m_dry = 3.6 g, exactly what the static G_max formula predicts.)
     steep = plan(gravity_turn_start_m=7500, initial_pitch_deg=9)
-    assert simulate_mission(mission(max_g=None), rocket(), steep).error_code == "ERR_DV_SHORT"
-    assert simulate_mission(MISSION, rocket(), steep).error_code == "ERR_G_LIMIT"
+    res = simulate_mission(MISSION, rocket(), steep)
+    assert res.error_code == "ERR_DV_SHORT"
+    # The pod-topped booster burns out near F/m_dry = 3.6 g, as the static G_max formula predicts.
+    assert res.max_g == pytest.approx(3.6, abs=0.15)
 
 
 # ------------------------------------------------------------ constraints & validation

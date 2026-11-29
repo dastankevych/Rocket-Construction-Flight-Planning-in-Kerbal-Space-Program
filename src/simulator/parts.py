@@ -529,6 +529,23 @@ def payload_build(mass_t: float) -> PayloadBuild:
     return PayloadBuild(core, core_mass, torque, tuple(ballast))
 
 
+# Size class of each part's top / bottom stack node (0 = 0.625 m, 1 = 1.25 m, 2 = 2.5 m; the 7th
+# field of node_stack_* in the part config, 1 when absent; None = no such node). Stack neighbours
+# whose touching nodes share a size class occlude each other completely in KSP: the Thumper's
+# 1.43 m^2 top face under a TD-12 shows no ring (KSPZOO_NOSE drags 7 kN at Mach 1.2, not 31 kN).
+KSP_NODE_SIZE: dict[str, tuple[int | None, int | None]] = {
+    "TANK_FLT100": (1, 1), "TANK_FLT200": (1, 1), "TANK_FLT400": (1, 1), "TANK_FLT800": (1, 1),
+    "TANK_JUMBO64": (2, 2), "ENG_TERRIER": (1, 1), "ENG_SWIVEL": (1, 1), "ENG_RELIANT": (1, 1),
+    "ENG_SKIPPER": (2, 2), "ENG_MAINSAIL": (2, 2), "SRB_FLEA": (1, 1), "SRB_HAMMER": (1, 1),
+    "SRB_THUMPER": (1, 1), "DECOUPLER": (1, 1), "FINS_BASIC": (None, None),
+    "REACTION_WHEEL": (0, 0), "NOSECONE_AERO": (None, 1), "HEATSHIELD_1M": (1, 1),
+    "PARACHUTE_MK16": (None, 0),
+}  # fmt: skip
+PAYLOAD_CORE_NODE_SIZE: dict[str, tuple[int | None, int | None]] = {
+    "mk1pod_v2": (0, 1),
+    "probeStackSmall": (1, 1),
+}
+
 # Stack length between the top and bottom attach nodes (x rescaleFactor), m. Parts without a
 # stack node pair use their model height (nose cone, parachute) or none (radial fin).
 KSP_PART_LENGTH_M: dict[str, float | None] = {
@@ -722,6 +739,24 @@ def parse_stage_tokens(tokens: list[str]) -> ParsedStageSummary:
 # must top the rocket), the decoupler, the payload, the reaction wheel right under it, then the
 # remaining stack parts in the order listed.
 TOP_ONLY_PARTS: tuple[str, ...] = ("PARACHUTE_MK16", "NOSECONE_AERO")
+
+
+def fin_phi_deg(k: int, count: int, srbs_in_stage: bool) -> float:
+    """Angle of fin `k` of `count` around its tank in the .craft (from +X toward +Z), deg: the
+    first fin at 180 deg as in the stock "Kerbal 1-5", turned 45 deg when strap-on SRBs share
+    the stage (they take 0 deg)."""
+    return 180.0 + 360.0 * k / count + (45.0 if srbs_in_stage else 0.0)
+
+
+def pad_azimuth_deg(phi_deg: float) -> float:
+    """Compass azimuth (clockwise from north) a .craft angle points to on the launch pad.
+
+    Measured in KSP 1.12 with kRPC: a VAB craft stands on the pad with its +X axis east and +Z
+    north, so the first fin (180 deg) sits on the west side of the rocket.
+    """
+    return (90.0 - phi_deg) % 360.0
+
+
 _STACK_RANK = {"PARACHUTE_MK16": 0, "NOSECONE_AERO": 0, "DECOUPLER": 1, "REACTION_WHEEL": 3}
 
 

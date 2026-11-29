@@ -27,6 +27,7 @@ from simulator.constants import (
 )
 from simulator.parts import (
     KSP_DRAG_CUBES,
+    KSP_NODE_SIZE,
     KSP_PART_LENGTH_M,
     KSP_PARTS_CATALOG,
     PAYLOAD_CORE_CUBES,
@@ -149,6 +150,22 @@ def check_cubes(parts: dict[str, dict], cubes: dict[str, list[str]]) -> list[str
             issues.append(
                 f"{token}: length {KSP_PART_LENGTH_M[token]} vs KSP {max(ys) - min(ys):.4f}"
             )
+    for token, (top, bottom) in KSP_NODE_SIZE.items():  # stack-node size classes (occlusion)
+        part = parts[token]
+
+        def size(key: str, part: dict = part) -> int | None:
+            raw = value(part, key)
+            if raw is None:
+                return None
+            fields = [f.strip() for f in raw.split(",")]
+            return int(float(fields[6])) if len(fields) > 6 and fields[6] else 1
+
+        bottom_key = (
+            "node_stack_bottom" if value(part, "node_stack_bottom") else "node_stack_bottom01"
+        )
+        game = (size("node_stack_top"), size(bottom_key))
+        if game != (top, bottom):
+            issues.append(f"{token}: node sizes {(top, bottom)} vs KSP {game}")
     for core, ours in PAYLOAD_CORE_CUBES.items():  # payload command parts
         line = next((ln for ln in cubes.get(core, []) if ln.startswith("Default")), None)
         if line is None:

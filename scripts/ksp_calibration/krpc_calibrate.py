@@ -587,7 +587,8 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
     last_press, launch_alt = t0, flight.mean_altitude
     lifted, meco = False, False
     expected_parts = len(vessel.parts.all)
-    ctrl_bad_since = spin_since = None
+    ctrl_bad_since = spin_since = dry_since = flip_since = None
+    err_at_bad = 0.0
     max_g_seen = 0.0
 
     def fail(code: str, why: str) -> None:
@@ -631,8 +632,13 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
                 throttle = 0.0 if meco else (max_q_throttle if q >= 10_000.0 else 1.0)
             vessel.control.throttle = throttle
 
-            # Staging: burnout counts only after this stage produced thrust.
-            thrust_now = vessel.available_thrust
+            # Staging: burnout counts only after this stage produced thrust. A burned-out engine can
+            # keep reporting available thrust (KSPZOO_NERV's Skipper did, and the rocket fell back
+            # unstaged): with the throttle open, a second without real thrust is burnout too.
+            avail, actual = vessel.available_thrust, vessel.thrust
+            dry_since = (dry_since or now) if throttle > 0.0 and actual < 1.0 else None
+            burned = avail <= 0.0 or (dry_since is not None and now - dry_since > 1.0)
+            thrust_now = 0.0 if burned else max(avail, actual)
             if thrust_now > 0.0:
                 if presses >= 2 and staged == 0:
                     staged = 1
@@ -662,10 +668,13 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
                 max_g_seen = max(max_g_seen, g_now)
             roll_rate = math.degrees(v_dot(vessel.angular_velocity(ref), axis))
             n_now = len(vessel.parts.all)
+            flip_since = (flip_since or now) if lifted and q > 2_000.0 and abs(aoa) > 45.0 else None
             if not lifted and elapsed > 20.0:
                 fail("ERR_LOW_TWR", "never left the pad")
-            elif lifted and q > 2_000.0 and abs(aoa) > 45.0:
-                fail("ERR_AERO_FLIP", f"AoA {aoa:.0f} deg at Q={q / 1000:.1f} kPa")
+            elif lifted and q > 2_000.0 and abs(aoa) > 45.0 and now - (flip_since or now) >= 1.0:
+                # A tumble lasts; kRPC can report a one-sample 90 deg jump in the vessel's direction
+                # at the instant of staging (KSPZOO_KICKBACK, the first KSPZOO_MICROSAT flight).
+                fail("ERR_AERO_FLIP", f"AoA {aoa:.0f} deg at Q={q / 1000:.1f} kPa for 1 s")
             elif n_now < expected_parts:
                 lost = expected_parts - n_now
                 fail("ERR_CRASH", f"lost {lost} part(s) outside staging (breakup or overheat)")
@@ -674,10 +683,20 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
             spin_since = (spin_since or now) if abs(roll_rate) > 40.0 else None
             if spin_since is not None and now - spin_since > 1.0:
                 fail("ERR_ROLL_SPIN", f"roll rate {roll_rate:.0f} deg/s")
-            bad = thrust_now > 0.0 and phase != "VERTICAL" and ap.error > 10.0 and alt < 70_000.0
-            ctrl_bad_since = (ctrl_bad_since or now) if bad else None
+            # No control: the error stays above 10 deg for 5 s without closing. A heavy rocket
+            # steered by fins and a wheel turns slowly but surely (KSPZOO_KICKBACK: ~2 deg/s), which
+            # is a slow kick, not a lost one.
+            err = ap.error
+            bad = thrust_now > 0.0 and phase != "VERTICAL" and err > 10.0 and alt < 70_000.0
+            if bad and ctrl_bad_since is None:
+                ctrl_bad_since, err_at_bad = now, err
+            elif not bad:
+                ctrl_bad_since = None
             if ctrl_bad_since is not None and now - ctrl_bad_since > 5.0:
-                fail("ERR_NO_CONTROL", f"autopilot error {ap.error:.0f} deg for 5 s")
+                if err_at_bad - err < 2.0:
+                    fail("ERR_NO_CONTROL", f"autopilot error {err:.0f} deg for 5 s, not closing")
+                else:
+                    ctrl_bad_since, err_at_bad = now, err  # closing: watch the next 5 s
             if presses >= 4 and thrust_now <= 0.0 and vessel.orbit.periapsis_altitude < 70_000.0:
                 fail("ERR_DV_SHORT", f"out of propellant, Ap={apo / 1000:.1f} km")
 

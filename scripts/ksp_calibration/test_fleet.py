@@ -293,12 +293,14 @@ ZOO_EXPANDED: dict[str, tuple[str, dict, dict, dict, str | None]] = {
     ),
     "KSPZOO_KICKBACK": (
         ("heavy SRB core: Kickback (no gimbal) steered by four AV-R8 control fins, 1.25 m reaction "
-        "wheel under the payload, X200-16 + Poodle upper stage, 25 deg kick"),
+         "wheel under the payload, X200-16 + Poodle upper stage with four fins (in KSP a finless "
+         "upper stage released at 27 kPa tumbles, docs/09), 20 deg kick"),
         rocket(
-            upper=["PAYLOAD_2.0T", "REACTION_WHEEL_1M", "TANK_ROCKOMAX16", "ENG_POODLE"],
+            upper=["PAYLOAD_2.0T", "REACTION_WHEEL_1M", "TANK_ROCKOMAX16", "ENG_POODLE",
+                   "FINS_BASIC", "SYM_X4"],
             booster=["DECOUPLER", "SRB_KICKBACK", "FINS_AVR8", "SYM_X4"],
         ),
-        plan(initial_pitch_deg=25),
+        plan(initial_pitch_deg=20),
         mission(payload_t=2.0),
         None,
     ),

@@ -74,6 +74,12 @@ SANITIZE = {
     "gimbalLimiter": "100",
     "gimbalLock": "False",
     "authorityLimiter": "100",
+    # Control surfaces answer every axis: the AV-R8 template comes from a stock plane with yaw
+    # and roll ignored, and on a rocket in radial symmetry an east kick is yaw for half the fins
+    # (KSPZOO_KICKBACK could not turn at all in KSP before this).
+    "ignorePitch": "False",
+    "ignoreYaw": "False",
+    "ignoreRoll": "False",
 }
 # Modules kept out of the staging sequence on parts exported with staging=False (as in their part
 # configs or as the simulator treats them): a heat shield's built-in decoupler and fairing or a

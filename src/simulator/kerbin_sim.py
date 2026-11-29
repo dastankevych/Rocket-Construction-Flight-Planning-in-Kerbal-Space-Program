@@ -29,7 +29,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from simulator.atmosphere import density_and_sound, mach_drag_multiplier, pressure_atm
+from simulator.aero import (
+    DRAG_FORCE_SCALE,
+    face_weights,
+    mach_coefficients,
+    pseudo_reynolds_multiplier,
+)
+from simulator.atmosphere import density_and_sound, pressure_atm
 from simulator.constants import KERBIN_CONSTANTS, KSC_LAUNCH_SITE, SIM_PARAMS
 from simulator.mission import (
     DesignError,
@@ -131,22 +137,35 @@ class _Abort(Exception):
 
 
 # ============================================================================= dynamics
-def _accel(r: Vec3, v: Vec3, m: float, thrust: Vec3, cda: float) -> Vec3:
-    """Total acceleration (gravity + drag + thrust), m/s^2. Forces in kN, mass in t."""
+Weights = tuple[float, float, float]
+
+
+def _drag_kn_per_q_speed(rho: float, speed: float, sound: float, weights: Weights) -> float:
+    """KSP stock drag force divided by (0.5 * rho * v): F = 0.5 rho v^2 * this / v, in kN*s/m."""
+    surf, tip, tail = mach_coefficients(speed / sound)
+    area_drag = weights[0] * surf + weights[1] * tip + weights[2] * tail
+    return area_drag * pseudo_reynolds_multiplier(rho * speed) * DRAG_FORCE_SCALE
+
+
+def _accel(r: Vec3, v: Vec3, m: float, thrust: Vec3, weights: Weights) -> Vec3:
+    """Total acceleration (gravity + drag + thrust), m/s^2. Forces in kN, mass in t.
+
+    `weights` are the drag-cube face weights for the current attitude (see aero.face_weights).
+    """
     rx, ry, rz = r
     rn2 = rx * rx + ry * ry + rz * rz
     rn = math.sqrt(rn2)
     k = -MU / (rn2 * rn)
     ax, ay, az = k * rx, k * ry, k * rz
     alt = rn - R_KERBIN
-    if alt < ATM_HEIGHT and cda > 0.0:
+    if alt < ATM_HEIGHT:
         rho, sound = density_and_sound(alt)
         vsx = v[0] + OMEGA_KERBIN * ry
         vsy = v[1] - OMEGA_KERBIN * rx
         vsz = v[2]
         sp = math.sqrt(vsx * vsx + vsy * vsy + vsz * vsz)
         if sp > 0.0:
-            f = -0.5 * rho * sp * cda * mach_drag_multiplier(sp / sound) / (1000.0 * m)
+            f = -0.5 * rho * sp * _drag_kn_per_q_speed(rho, sp, sound, weights) / m
             ax += f * vsx
             ay += f * vsy
             az += f * vsz
@@ -154,21 +173,21 @@ def _accel(r: Vec3, v: Vec3, m: float, thrust: Vec3, cda: float) -> Vec3:
 
 
 def _rk4(
-    r: Vec3, v: Vec3, m0: float, mdot: float, thrust: Vec3, cda: float, h: float
+    r: Vec3, v: Vec3, m0: float, mdot: float, thrust: Vec3, weights: Weights, h: float
 ) -> tuple[Vec3, Vec3]:
     hh = 0.5 * h
     m_mid = m0 - mdot * hh
     m_end = m0 - mdot * h
-    a1 = _accel(r, v, m0, thrust, cda)
+    a1 = _accel(r, v, m0, thrust, weights)
     r2 = (r[0] + v[0] * hh, r[1] + v[1] * hh, r[2] + v[2] * hh)
     v2 = (v[0] + a1[0] * hh, v[1] + a1[1] * hh, v[2] + a1[2] * hh)
-    a2 = _accel(r2, v2, m_mid, thrust, cda)
+    a2 = _accel(r2, v2, m_mid, thrust, weights)
     r3 = (r[0] + v2[0] * hh, r[1] + v2[1] * hh, r[2] + v2[2] * hh)
     v3 = (v[0] + a2[0] * hh, v[1] + a2[1] * hh, v[2] + a2[2] * hh)
-    a3 = _accel(r3, v3, m_mid, thrust, cda)
+    a3 = _accel(r3, v3, m_mid, thrust, weights)
     r4 = (r[0] + v3[0] * h, r[1] + v3[1] * h, r[2] + v3[2] * h)
     v4 = (v[0] + a3[0] * h, v[1] + a3[1] * h, v[2] + a3[2] * h)
-    a4 = _accel(r4, v4, m_end, thrust, cda)
+    a4 = _accel(r4, v4, m_end, thrust, weights)
     s = h / 6.0
     r_new = tuple(r[i] + s * (v[i] + 2.0 * v2[i] + 2.0 * v3[i] + v4[i]) for i in range(3))
     v_new = tuple(v[i] + s * (a1[i] + 2.0 * a2[i] + 2.0 * a3[i] + a4[i]) for i in range(3))
@@ -389,11 +408,12 @@ class _Flight:
 
         # --- forces and the G-meter (proper acceleration = non-gravitational force / mass)
         m = veh.mass_t
-        cda = veh.drag_cd() * veh.frontal_area_m2()
+        weights = face_weights(aoa, *veh.drag_faces())  # AoA exposes the long side faces
         thrust_vec = v_scale(self.att, thrust)
-        if speed > 0.0:
-            mach_mult = mach_drag_multiplier(speed / sound)
-            drag_vec = v_scale(vs, -0.5 * rho * speed * cda * mach_mult / 1000.0)
+        if speed > 0.0 and rho > 0.0:
+            drag_vec = v_scale(
+                vs, -0.5 * rho * speed * _drag_kn_per_q_speed(rho, speed, sound, weights)
+            )
         else:
             drag_vec = (0.0, 0.0, 0.0)
         g_load = v_norm(v_add(thrust_vec, drag_vec)) / (m * G0)
@@ -417,7 +437,7 @@ class _Flight:
         h = self.dt
         if powered:
             h = min(h, max(veh.time_to_flameout(liq_mdot, srb_mdots), 1e-4))
-        self.r, self.v = _rk4(r, v, m, mdot, thrust_vec, cda, h)
+        self.r, self.v = _rk4(r, v, m, mdot, thrust_vec, weights, h)
         veh.burn(h, liq_mdot, srb_mdots)
         self.t += h
 

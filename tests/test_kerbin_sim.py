@@ -15,11 +15,20 @@ from pathlib import Path
 
 import pytest
 
+from simulator.aero import (
+    MULTIPLIER,
+    TAIL,
+    FloatCurve,
+    area_drag,
+    cube_cd,
+    drag_curve_value,
+    face_weights,
+    pseudo_reynolds_multiplier,
+)
 from simulator.atmosphere import (
     _BASES,
     density,
     kerbin_pressure_temperature,
-    mach_drag_multiplier,
     pressure_atm,
     pressure_pa,
     speed_of_sound,
@@ -30,6 +39,8 @@ from simulator.constants import (
     KERBIN_ATMOSPHERE,
     KERBIN_CONSTANTS,
     KSC_LAUNCH_SITE,
+    KSP_DRAG_CURVES,
+    KSP_DRAG_GLOBALS,
     SIM_ERROR_CODES,
     SIM_EXTRA_ERROR_CODES,
     SIM_PARAMS,
@@ -172,10 +183,40 @@ def test_atmosphere_is_ksp_ussa1976_scaled_by_0_8() -> None:
     assert density(70_000.0) == 0.0
     assert pressure_atm(0.0) == pytest.approx(1.0)
     assert pressure_atm(80_000.0) == 0.0
-    # Transonic drag rise, settling back down at hypersonic speeds.
-    assert mach_drag_multiplier(0.5) == pytest.approx(1.0)
-    assert mach_drag_multiplier(1.1) > 1.5
-    assert mach_drag_multiplier(5.0) < mach_drag_multiplier(1.1)
+
+
+def test_stock_drag_curves_reproduce_physics_cfg_keys() -> None:
+    for name, keys in KSP_DRAG_CURVES.items():
+        curve = FloatCurve(keys)
+        for t, value, *_ in keys:
+            assert curve.evaluate(t) == pytest.approx(value, abs=1e-9), (name, t)
+    assert MULTIPLIER.evaluate(0.5) == 0.5 and MULTIPLIER.evaluate(1.1) == pytest.approx(1.3)
+    assert TAIL.evaluate(3.0) < 0.25  # base drag collapses once supersonic
+    assert cube_cd(1.0) == pytest.approx(1.0) and cube_cd(0.5) == pytest.approx(0.25, abs=0.01)
+
+
+@pytest.mark.parametrize("aoa", [0.0, 7.0, 35.0, 90.0, 150.0])
+@pytest.mark.parametrize("mach", [0.3, 1.05, 3.0])
+def test_face_weights_match_ksp_per_face_drag(aoa: float, mach: float) -> None:
+    """aero.face_weights is an exact regrouping of KSP's per-face DragCurveValue sum."""
+    a = math.radians(aoa)
+    dots = (math.cos(a), -math.cos(a), math.sin(a), -math.sin(a), 0.0, 0.0)
+    cdas = (1.3, 0.7, 2.0, 2.0, 2.0, 2.0)
+    direct = sum(
+        cd * drag_curve_value((d + 1.0) * 0.5, mach) for d, cd in zip(dots, cdas, strict=True)
+    )
+    assert area_drag(mach, face_weights(aoa, 1.3, 0.7, 2.0)) == pytest.approx(direct, rel=2e-3)
+
+
+def test_drag_has_transonic_peak_and_aoa_penalty() -> None:
+    faces = Vehicle.from_rocket_json(rocket()).drag_faces()
+    axial = face_weights(0.0, *faces)
+    subsonic, transonic, supersonic = (area_drag(m, axial) for m in (0.5, 1.1, 3.0))
+    assert transonic > 1.4 * subsonic and supersonic < transonic
+    assert area_drag(0.5, face_weights(10.0, *faces)) > 1.5 * subsonic  # side faces exposed
+    assert pseudo_reynolds_multiplier(1e-3) > 2.0 and pseudo_reynolds_multiplier(
+        200.0
+    ) == pytest.approx(0.82, abs=0.01)
 
 
 @pytest.mark.parametrize(
@@ -478,6 +519,13 @@ def test_sim_params_match_reference_doc() -> None:
         assert (f"`{lapse:+g}`" if lapse > 0 else f"`{lapse:g}`") in atmo
     assert f"`{KERBIN_ATMOSPHERE['HEIGHT_SCALE']:g}`" in atmo
     assert "`M = 0.0289644" in atmo and "`R = 8.31432" in atmo and "`γ = 1.4`" in atmo
+    drag_doc = doc[doc.index("### 4.6.") :]
+    assert f"dragMultiplier = {KSP_DRAG_GLOBALS['DRAG_MULTIPLIER']:g}" in drag_doc
+    assert f"dragCubeMultiplier = {KSP_DRAG_GLOBALS['DRAG_CUBE_MULTIPLIER']:g}" in drag_doc
+    for name, keys in KSP_DRAG_CURVES.items():
+        block = drag_doc[drag_doc.index(name) :]
+        for key in keys:
+            assert "key = " + " ".join(f"{x:.10g}" for x in key) in block, (name, key)
 
 
 def test_every_emitted_code_is_known() -> None:

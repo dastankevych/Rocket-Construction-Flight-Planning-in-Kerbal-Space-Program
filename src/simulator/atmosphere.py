@@ -143,29 +143,6 @@ def temperature_k(alt_m: float) -> float:
     return _TEMP[i] + f * (_TEMP[i + 1] - _TEMP[i])
 
 
-# Drag-coefficient multiplier vs Mach (KSP 1.x style transonic drag rise), linearly interpolated.
-MACH_DRAG_CURVE: tuple[tuple[float, float], ...] = (
-    (0.00, 1.00),
-    (0.80, 1.00),
-    (1.00, 1.60),
-    (1.20, 1.70),
-    (2.00, 1.40),
-    (3.00, 1.20),
-    (5.00, 1.05),
-)
-
-
-def mach_drag_multiplier(mach: float) -> float:
-    """Piecewise-linear transonic drag-rise multiplier applied to the base drag coefficient."""
-    curve = MACH_DRAG_CURVE
-    if mach <= curve[0][0]:
-        return curve[0][1]
-    for (m0, c0), (m1, c1) in pairwise(curve):
-        if mach <= m1:
-            return c0 + (c1 - c0) * (mach - m0) / (m1 - m0)
-    return curve[-1][1]
-
-
 def mach_number(alt_m: float, airspeed_ms: float) -> float:
     return airspeed_ms / speed_of_sound(alt_m)
 

@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from simulator.aero import cube_cd
 from simulator.constants import KERBIN_CONSTANTS, SIM_PARAMS
 from simulator.mission import DesignError
 from simulator.parts import PartSpec, parse_stage_tokens
@@ -79,6 +80,7 @@ class Stage:
     asym_fins: int
     payload_mass_t: float
     cost: int
+    side_area_m2: float = 0.0  # one drag-cube side face: sum of part length x diameter
 
     @property
     def mass_t(self) -> float:
@@ -113,8 +115,18 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
     n_wheels = sym_fins = asym_fins = 0
     has_decoupler = has_nosecone = False
 
+    side_area = 0.0
+    bulk = SIM_PARAMS["PART_BULK_DENSITY_T_M3"]
+    stack_area = max(
+        [SIM_PARAMS["DEFAULT_STACK_AREA_M2"]] + [sp.drag_area for sp, _ in summary.items]
+    )
     for spec, count in summary.items:
         cost += spec.cost * count
+        if spec.category != "aero_fin":
+            # Approximate length from the part's volume; side face = length x diameter.
+            area = spec.drag_area if spec.drag_area > 0.0 else stack_area
+            length = spec.m_wet / (bulk * area)
+            side_area += count * length * 2.0 * math.sqrt(area / math.pi)
         if spec.category == "fuel_tank":
             dry += spec.m_dry * count
             liquid += spec.fuel_mass * count
@@ -172,6 +184,7 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
         asym_fins=asym_fins,
         payload_mass_t=payload,
         cost=cost,
+        side_area_m2=side_area,
     )
 
 
@@ -187,6 +200,9 @@ class Vehicle:
     stages: list[Stage]  # top-down, immutable order
     attached: list[Stage] = field(default_factory=list)
     active_idx: int | None = None  # index into `stages` of the firing stage
+    _aero_key: int = field(default=-1, repr=False)
+    _frontal: float = field(default=0.0, repr=False)
+    _faces: tuple[float, float, float] = field(default=(0.0, 0.0, 0.0), repr=False)
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -310,21 +326,38 @@ class Vehicle:
             self.active_idx -= 1
 
     # ------------------------------------------------------------------ aerodynamics
-    def frontal_area_m2(self) -> float:
+    def _refresh_aero(self) -> None:
+        """Recompute frontal area and drag-cube faces; they only change when stages drop."""
+        key = len(self.attached)
+        if key == self._aero_key:
+            return
         core = SIM_PARAMS["DEFAULT_STACK_AREA_M2"]
-        radial = 0.0
+        radial = side = 0.0
         fins = 0
         for s in self.attached:
             core = max(core, s.tank_area_m2, s.core_srb_area_m2)
             radial += s.radial_srb_area_m2
             fins += s.sym_fins + s.asym_fins
-        return core + radial + fins * SIM_PARAMS["FIN_DRAG_AREA_M2"]
+            side += s.side_area_m2
+        frontal = core + radial + fins * SIM_PARAMS["FIN_DRAG_AREA_M2"]
+        has_nose = any(s.has_nosecone for s in self.attached)
+        nose = SIM_PARAMS["NOSECONE_DRAG_FACTOR"] if has_nose else 1.0
+        self._frontal = frontal
+        self._faces = (
+            nose * frontal * cube_cd(SIM_PARAMS["CUBE_TIP_DRAG"]),
+            nose * frontal * cube_cd(SIM_PARAMS["CUBE_TAIL_DRAG"]),
+            nose * side * cube_cd(SIM_PARAMS["CUBE_SIDE_DRAG"]),
+        )
+        self._aero_key = key
 
-    def drag_cd(self) -> float:
-        cd = SIM_PARAMS["DRAG_CD_BASE"]
-        if any(s.has_nosecone for s in self.attached):
-            cd *= SIM_PARAMS["NOSECONE_DRAG_FACTOR"]
-        return cd
+    def frontal_area_m2(self) -> float:
+        self._refresh_aero()
+        return self._frontal
+
+    def drag_faces(self) -> tuple[float, float, float]:
+        """(tip, tail, one side) face area x DRAG_CD(cube drag), m^2, nosecone factor applied."""
+        self._refresh_aero()
+        return self._faces
 
     def core_radius_m(self) -> float:
         core = SIM_PARAMS["DEFAULT_STACK_AREA_M2"]

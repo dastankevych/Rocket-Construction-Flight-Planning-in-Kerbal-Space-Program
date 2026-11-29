@@ -384,7 +384,7 @@ class CraftPart:
     def body(self, ksp: KspInstall) -> list[str]:
         if self.token in PAYLOAD_CATALOG:  # command part, no propellant: weighs its core mass
             return ksp.body(self.cname, fill=0.0)
-        if self.ballast_t is not None:
+        if self.ballast_t is not None and KSP_PARTS_CATALOG[self.token].fuel_mass > 0.0:
             frac = self.ballast_t / KSP_PARTS_CATALOG[self.token].fuel_mass
             return ksp.body(self.cname, fill=frac, locked=True)
         fill, empty = ksp.mass_plan(self.token)

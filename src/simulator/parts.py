@@ -247,8 +247,15 @@ PAYLOAD_CORE_CUBES: dict[str, DragCube] = {
 BALLAST_TANKS: tuple[str, ...] = ("TANK_FLT100", "TANK_FLT200", "TANK_FLT400", "TANK_FLT800")
 
 
+# A probe core's own charge does not last an ascent: KSPZOO_PROBE's RC-001S (15 EC) went dark at
+# apoapsis in KSP and could not throttle the circularization. Probe payloads that have the mass
+# to spare carry a Z-1K battery (0.05 t, 1000 EC) right under the core, out of the ballast budget.
+PROBE_BATTERIES = ("BAT_Z1K", "BAT_Z200")  # largest first; 1000 / 200 EC
+
+
 def payload_build(mass_t: float) -> PayloadBuild:
-    """The game-side build of a payload of `mass_t` tonnes (see PayloadBuild)."""
+    """The game-side build of a payload of `mass_t` tonnes (see PayloadBuild). A battery in the
+    ballast list carries no propellant (0.0)."""
     core = "mk1pod_v2" if mass_t >= PAYLOAD_CORES["mk1pod_v2"][0] - 1e-9 else "probeStackSmall"
     core_mass, torque = PAYLOAD_CORES[core]
     rest = round(mass_t - core_mass, 6)
@@ -257,6 +264,13 @@ def payload_build(mass_t: float) -> PayloadBuild:
     tanks = [KSP_PARTS_CATALOG[t] for t in BALLAST_TANKS]
     biggest, smallest = tanks[-1], tanks[0]
     ballast: list[tuple[str, float]] = []
+    if core == "probeStackSmall":
+        for tok in PROBE_BATTERIES:  # the biggest battery that leaves a buildable remainder
+            left = round(rest - KSP_PARTS_CATALOG[tok].m_wet, 6)
+            if abs(left) < 1e-9 or left >= smallest.m_dry - 1e-9:
+                ballast.append((tok, 0.0))
+                rest = max(0.0, left)
+                break
     if rest > 1e-9:
         n_full = int(rest // biggest.m_wet)
         tail = round(rest - n_full * biggest.m_wet, 6)

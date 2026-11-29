@@ -780,6 +780,7 @@ def circularize(sc, vessel, body, target_alt: float, events: list, t0: float) ->
     sc.warp_to(start - 10.0)
     while sc.ut < start:
         time.sleep(0.05)
+    no_thrust_since = None
     while True:
         pe, apo = orbit.periapsis_altitude, orbit.apoapsis_altitude
         if pe >= min(target_alt, apo) - 300.0:
@@ -789,6 +790,13 @@ def circularize(sc, vessel, body, target_alt: float, events: list, t0: float) ->
             time.sleep(0.5)
             if vessel.available_thrust <= 0.0:
                 break
+        # Throttle open but no thrust: the craft cannot control its engines (KSPZOO_PROBE's probe
+        # core ran out of electric charge at apoapsis). Give up instead of looping forever.
+        no_thrust_since = (no_thrust_since or sc.ut) if vessel.thrust < 1.0 else None
+        if no_thrust_since is not None and sc.ut - no_thrust_since > 5.0:
+            ec = vessel.resources.amount("ElectricCharge")
+            events.append((sc.ut - t0, f"no thrust with the throttle open (ElectricCharge {ec:.0f})"))
+            break
         gap = min(target_alt, apo) - pe
         vessel.control.throttle = 1.0 if gap > 5_000.0 else max(0.05, gap / 5_000.0)
         time.sleep(0.05)

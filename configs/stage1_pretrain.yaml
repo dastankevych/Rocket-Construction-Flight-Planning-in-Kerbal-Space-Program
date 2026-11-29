@@ -1,0 +1,181 @@
+# Stage 1 Pretrain Dataset, Tokenizer & Training Configuration
+
+output:
+  dataset_dir: artifacts/datasets/pretrain
+  train_file: pretrain_train.jsonl
+  val_file: pretrain_val.jsonl
+  train_bin_file: pretrain_train.bin
+  val_bin_file: pretrain_val.bin
+  physics_sample_file: physics_sample.txt
+  ksp_terms_file: ksp_terms.txt
+  stats_file: dataset_stats.json
+  tokenizer_path: artifacts/tokenizers/ksp_tokenizer_8k.json
+
+tokenizer:
+  vocab_size: 8192
+  min_frequency: 2
+  max_sample_bytes: 20000000  # Up to 20 MB of physics/math sample text for fast BPE training
+
+dataset:
+  seed: 42
+  val_ratio: 0.05
+  min_chars: 250
+  max_chars: 25000
+  include_ksp_terms_in_pretrain: true
+  ksp_terms_repeat_in_full: 20
+  ksp_terms_repeat_in_medium: 10
+  ksp_terms_repeat_in_sample: 2
+
+modes:
+  sample:
+    # Fast local build (~3-5 MB text) sufficient to verify the pipeline
+    fineweb_edu:
+      target_docs: 450
+      max_scan: 12000
+      target_bytes: 3000000
+    wikipedia:
+      target_docs: 250
+      max_scan: 20000
+      target_bytes: 2000000
+    open_web_math:
+      target_docs: 300
+      max_scan: 4000
+      target_bytes: 2500000
+    physics_sample_max_bytes: 10000000
+  medium:
+    # Balanced pretrain corpus (~100-150 MB clean text / ~25M-40M tokens) for first GPU training run
+    fineweb_edu:
+      target_docs: 9000
+      max_scan: 140000
+      target_bytes: 55000000
+      min_keyword_hits: 1
+    wikipedia:
+      target_docs: 3000
+      max_scan: 90000
+      target_bytes: 30000000
+      min_keyword_hits: 1
+    open_web_math:
+      target_docs: 7500
+      max_scan: 35000
+      target_bytes: 45000000
+      min_keyword_hits: 1
+    physics_sample_max_bytes: 20000000
+  full:
+    # Full GPU-scale pretrain corpus (~2-4 GB total across sources)
+    fineweb_edu:
+      target_docs: 450000
+      max_scan: 5000000
+      target_bytes: 2000000000
+    wikipedia:
+      target_docs: 80000
+      max_scan: 6000000
+      target_bytes: 600000000
+    open_web_math:
+      target_docs: 150000
+      max_scan: 1000000
+      target_bytes: 800000000
+    physics_sample_max_bytes: 50000000
+
+sources:
+  fineweb_edu:
+    dataset_name: HuggingFaceFW/fineweb-edu
+    config_name: sample-10BT
+    split: train
+    text_field: text
+    min_keyword_hits: 2
+    parquet_files:
+      - sample/10BT/000_00000.parquet
+      - sample/10BT/001_00000.parquet
+    keywords:
+      - physics
+      - rocket
+      - orbital mechanics
+      - orbital velocity
+      - thrust
+      - propulsion
+      - aerodynamics
+      - spacecraft
+      - delta-v
+      - specific impulse
+      - tsiolkovsky
+      - kepler
+      - gravity
+      - acceleration
+      - trajectory
+      - propellant
+      - aerospace
+      - thermodynamics
+      - atmospheric drag
+      - mass
+
+  wikipedia:
+    dataset_name: wikimedia/wikipedia
+    config_name: 20231101.en
+    split: train
+    text_field: text
+    title_field: title
+    min_keyword_hits: 2
+    parquet_files:
+      - 20231101.en/train-00000-of-00041.parquet
+      - 20231101.en/train-00001-of-00041.parquet
+    keywords:
+      - spaceflight
+      - orbital mechanics
+      - rocketry
+      - rocket engine
+      - aerospace engineering
+      - classical mechanics
+      - propulsion
+      - launch vehicle
+      - spacecraft
+      - specific impulse
+      - delta-v
+      - aerodynamics
+      - thrust-to-weight
+      - liquid-propellant
+      - solid-propellant
+      - astrodynamics
+      - kepler
+      - apoapsis
+      - periapsis
+      - gravity turn
+
+  open_web_math:
+    dataset_name: open-web-math/open-web-math
+    config_name: null
+    split: train
+    text_field: text
+    min_keyword_hits: 1
+    parquet_files:
+      - data/train-00000-of-00114-5a023365406cb9c4.parquet
+      - data/train-00001-of-00114-e32fc2813a15f61c.parquet
+    keywords:
+      - physics
+      - velocity
+      - acceleration
+      - differential
+      - logarithm
+      - integral
+      - equation
+      - gravity
+      - mass
+      - force
+      - energy
+      - momentum
+      - calculus
+      - vector
+      - mechanics
+      - trajectory
+
+training:
+  seq_len: 1024
+  micro_batch_size: 16
+  grad_accum_steps: 16
+  learning_rate: 3.0e-4
+  min_lr: 3.0e-5
+  weight_decay: 0.1
+  warmup_steps: 200
+  max_steps: 5000
+  eval_interval: 100
+  save_interval: 500
+  checkpoint_dir: artifacts/checkpoints/stage1_pretrain

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 from simulator.constants import (
     KERBIN_CONSTANTS,
@@ -30,240 +32,47 @@ class PartSpec:
     gimbal_deg: float = 0.0
     throttleable: bool = False
     role: str = ""
+    ksp_name: str = ""
+    bulkhead: str = ""
+    propellant: str = ""
+    pack: str = "Squad"
 
     @property
     def fuel_mass(self) -> float:
         return round(self.m_wet - self.m_dry, 6)
 
 
-# Canonical catalog of base KSP parts (symmetry/multiplicity is specified separately via SYM_X*).
-KSP_PARTS_CATALOG: dict[str, PartSpec] = {
-    # --- 2.1 Fuel Tanks (Liquid Fuel + Oxidizer) ---
-    "TANK_FLT100": PartSpec(
-        token="TANK_FLT100",
-        display_name="FL-T100 Fuel Tank",
-        category="fuel_tank",
-        m_wet=0.5625,
-        m_dry=0.0625,
-        cost=150,
-        drag_area=1.2,
-        role="Micro liquid fuel tank (0.5t propellant)",
-    ),
-    "TANK_FLT200": PartSpec(
-        token="TANK_FLT200",
-        display_name="FL-T200 Fuel Tank",
-        category="fuel_tank",
-        m_wet=1.125,
-        m_dry=0.125,
-        cost=275,
-        drag_area=1.2,
-        role="Small liquid fuel tank (1.0t propellant)",
-    ),
-    "TANK_FLT400": PartSpec(
-        token="TANK_FLT400",
-        display_name="FL-T400 Fuel Tank",
-        category="fuel_tank",
-        m_wet=2.250,
-        m_dry=0.250,
-        cost=500,
-        drag_area=1.2,
-        role="Medium 1.25m liquid fuel tank (2.0t propellant)",
-    ),
-    "TANK_FLT800": PartSpec(
-        token="TANK_FLT800",
-        display_name="FL-T800 Fuel Tank",
-        category="fuel_tank",
-        m_wet=4.500,
-        m_dry=0.500,
-        cost=800,
-        drag_area=1.2,
-        role="Large 1.25m liquid fuel tank (4.0t propellant)",
-    ),
-    "TANK_JUMBO64": PartSpec(
-        token="TANK_JUMBO64",
-        display_name="Rockomax Jumbo-64",
-        category="fuel_tank",
-        m_wet=36.00,
-        m_dry=4.00,
-        cost=5750,
-        drag_area=4.9,
-        role="Heavy 2.5m liquid fuel tank (32.0t propellant)",
-    ),
-    # --- 2.2 Liquid Fuel Engines (throttleable 0%..100%) ---
-    "ENG_TERRIER": PartSpec(
-        token="ENG_TERRIER",
-        display_name='LV-909 "Terrier"',
-        category="liquid_engine",
-        m_wet=0.50,
-        m_dry=0.50,
-        thrust_asl=14.78,
-        thrust_vac=60.0,
-        isp_asl=85.0,
-        isp_vac=345.0,
-        gimbal_deg=4.0,
-        cost=390,
-        throttleable=True,
-        role="High-efficiency vacuum upper stage engine",
-    ),
-    "ENG_SWIVEL": PartSpec(
-        token="ENG_SWIVEL",
-        display_name='LV-T45 "Swivel"',
-        category="liquid_engine",
-        m_wet=1.50,
-        m_dry=1.50,
-        thrust_asl=167.97,
-        thrust_vac=215.0,
-        isp_asl=250.0,
-        isp_vac=320.0,
-        gimbal_deg=3.0,
-        cost=1200,
-        throttleable=True,
-        role="Steerable first-stage atmospheric booster engine",
-    ),
-    "ENG_RELIANT": PartSpec(
-        token="ENG_RELIANT",
-        display_name='LV-T30 "Reliant"',
-        category="liquid_engine",
-        m_wet=1.25,
-        m_dry=1.25,
-        thrust_asl=205.16,
-        thrust_vac=240.0,
-        isp_asl=265.0,
-        isp_vac=310.0,
-        gimbal_deg=0.0,
-        cost=1100,
-        throttleable=True,
-        role="High-thrust first-stage engine without thrust vectoring",
-    ),
-    "ENG_SKIPPER": PartSpec(
-        token="ENG_SKIPPER",
-        display_name='RE-I5 "Skipper"',
-        category="liquid_engine",
-        m_wet=3.00,
-        m_dry=3.00,
-        thrust_asl=568.75,
-        thrust_vac=650.0,
-        isp_asl=280.0,
-        isp_vac=320.0,
-        gimbal_deg=2.0,
-        cost=5300,
-        throttleable=True,
-        role="Medium-heavy 2.5m sustainer engine",
-    ),
-    "ENG_MAINSAIL": PartSpec(
-        token="ENG_MAINSAIL",
-        display_name='RE-M3 "Mainsail"',
-        category="liquid_engine",
-        m_wet=6.00,
-        m_dry=6.00,
-        thrust_asl=1379.0,
-        thrust_vac=1500.0,
-        isp_asl=285.0,
-        isp_vac=310.0,
-        gimbal_deg=2.0,
-        cost=13000,
-        throttleable=True,
-        role="Super-heavy 2.5m booster engine",
-    ),
-    # --- 2.3 Solid Rocket Boosters (SRB, non-throttleable) ---
-    "SRB_FLEA": PartSpec(
-        token="SRB_FLEA",
-        display_name='RT-5 "Flea"',
-        category="srb",
-        m_wet=1.50,
-        m_dry=0.45,
-        thrust_asl=162.9,
-        thrust_vac=192.0,
-        isp_asl=140.0,
-        isp_vac=165.0,
-        cost=200,
-        throttleable=False,
-        role="Small solid rocket booster",
-    ),
-    "SRB_HAMMER": PartSpec(
-        token="SRB_HAMMER",
-        display_name='RT-10 "Hammer"',
-        category="srb",
-        m_wet=3.56,
-        m_dry=0.75,
-        thrust_asl=197.9,
-        thrust_vac=227.0,
-        isp_asl=170.0,
-        isp_vac=195.0,
-        cost=400,
-        throttleable=False,
-        role="Standard low-cost solid booster (high-G risk near burnout)",
-    ),
-    "SRB_THUMPER": PartSpec(
-        token="SRB_THUMPER",
-        display_name='BACC "Thumper"',
-        category="srb",
-        m_wet=7.65,
-        m_dry=1.50,
-        thrust_asl=250.0,
-        thrust_vac=300.0,
-        isp_asl=175.0,
-        isp_vac=210.0,
-        cost=850,
-        throttleable=False,
-        role="Heavy solid strap-on/core booster",
-    ),
-    # --- 2.4 Structure, Aerodynamics, Control & Recovery ---
-    "DECOUPLER": PartSpec(
-        token="DECOUPLER",
-        display_name="TD-12 Decoupler",
-        category="decoupler",
-        m_wet=0.05,
-        m_dry=0.05,
-        cost=200,
-        role="Interstage decoupler separating spent lower stage",
-    ),
-    "FINS_BASIC": PartSpec(
-        token="FINS_BASIC",
-        display_name="Basic Fin",
-        category="aero_fin",
-        m_wet=0.01,
-        m_dry=0.01,
-        cost=25,
-        role="Single aerodynamic fin; pair with SYM_X3/SYM_X4 for roll/pitch stability",
-    ),
-    "REACTION_WHEEL": PartSpec(
-        token="REACTION_WHEEL",
-        display_name="Small Inline Reaction Wheel",
-        category="control",
-        m_wet=0.05,
-        m_dry=0.05,
-        cost=600,
-        role="SAS reaction wheel providing attitude torque in vacuum or without gimbal",
-    ),
-    "NOSECONE_AERO": PartSpec(
-        token="NOSECONE_AERO",
-        display_name="Aerodynamic Nose Cone",
-        category="aero_nosecone",
-        m_wet=0.03,
-        m_dry=0.03,
-        cost=240,
-        role="Reduces atmospheric drag coefficient by 35%",
-    ),
-    "HEATSHIELD_1M": PartSpec(
-        token="HEATSHIELD_1M",
-        display_name="Heat Shield (1.25m)",
-        category="recovery",
-        m_wet=0.20,
-        m_dry=0.20,
-        cost=300,
-        role="Required for safe atmospheric reentry on RETURN milestones",
-    ),
-    "PARACHUTE_MK16": PartSpec(
-        token="PARACHUTE_MK16",
-        display_name="Mk16 Parachute",
-        category="recovery",
-        m_wet=0.10,
-        m_dry=0.10,
-        cost=422,
-        role="Required for safe landing on RETURN milestones",
-    ),
-}
+def _load_parts_catalog() -> dict[str, PartSpec]:
+    """Load the unified curated KSP rocket & satellite parts catalog from JSON."""
+    catalog_path = Path(__file__).with_name("ksp_parts_catalog.json")
+    raw_items = json.loads(catalog_path.read_text(encoding="utf-8"))
+    return {
+        item["token"]: PartSpec(
+            token=item["token"],
+            display_name=item["display_name"],
+            category=item["category"],
+            m_wet=float(item["m_wet"]),
+            m_dry=float(item["m_dry"]),
+            thrust_asl=float(item.get("thrust_asl", 0.0)),
+            thrust_vac=float(item.get("thrust_vac", 0.0)),
+            isp_asl=float(item.get("isp_asl", 0.0)),
+            isp_vac=float(item.get("isp_vac", 0.0)),
+            cost=int(item.get("cost", 0)),
+            drag_area=float(item.get("drag_area", 0.0)),
+            gimbal_deg=float(item.get("gimbal_deg", 0.0)),
+            throttleable=bool(item.get("throttleable", False)),
+            role=str(item.get("role", "")),
+            ksp_name=str(item.get("ksp_name", "")),
+            bulkhead=str(item.get("bulkhead", "")),
+            propellant=str(item.get("propellant", "")),
+            pack=str(item.get("pack", "Squad")),
+        )
+        for item in raw_items
+    }
+
+
+# Canonical catalog of base KSP rocket & satellite parts (symmetry specified separately via SYM_X*).
+KSP_PARTS_CATALOG: dict[str, PartSpec] = _load_parts_catalog()
 
 # Discretized payload tokens PAYLOAD_0.1T .. PAYLOAD_10.0T (step 0.1t).
 PAYLOAD_CATALOG: dict[str, PartSpec] = {
@@ -341,6 +150,9 @@ class ParsedStageSummary:
     has_parachute: bool
     max_gimbal_deg: float
     has_throttleable_engine: bool
+    has_probe_or_pod: bool = False
+    has_antenna: bool = False
+    has_power: bool = False
 
 
 def parse_stage_tokens(tokens: list[str]) -> ParsedStageSummary:
@@ -378,6 +190,9 @@ def parse_stage_tokens(tokens: list[str]) -> ParsedStageSummary:
     has_parachute = False
     max_gimbal_deg = 0.0
     has_throttleable_engine = False
+    has_probe_or_pod = False
+    has_antenna = False
+    has_power = False
 
     g0 = KERBIN_CONSTANTS["G0"]
 
@@ -405,15 +220,21 @@ def parse_stage_tokens(tokens: list[str]) -> ParsedStageSummary:
                 has_symmetric_fins = True
         elif spec.category == "decoupler":
             has_decoupler = True
-        elif spec.category == "control":
+        elif spec.category == "control" and not spec.token.startswith("RCS_"):
             has_reaction_wheel = True
-        elif spec.category == "aero_nosecone":
+        elif spec.category in {"aero_nosecone", "fairing"}:
             has_nosecone = True
         elif spec.category == "recovery":
-            if spec.token == "HEATSHIELD_1M":
+            if "HEATSHIELD" in spec.token:
                 has_heatshield = True
-            elif spec.token == "PARACHUTE_MK16":
+            elif "PARACHUTE" in spec.token:
                 has_parachute = True
+        elif spec.category in {"probe", "command_pod"}:
+            has_probe_or_pod = True
+        elif spec.category == "antenna":
+            has_antenna = True
+        elif spec.category == "electrical":
+            has_power = True
 
     isp_asl = (thrust_asl / (mass_flow_asl * g0)) if mass_flow_asl > 0.0 else 0.0
     isp_vac = (thrust_vac / (mass_flow_vac * g0)) if mass_flow_vac > 0.0 else 0.0
@@ -448,4 +269,7 @@ def parse_stage_tokens(tokens: list[str]) -> ParsedStageSummary:
         has_parachute=has_parachute,
         max_gimbal_deg=max_gimbal_deg,
         has_throttleable_engine=has_throttleable_engine,
+        has_probe_or_pod=has_probe_or_pod,
+        has_antenna=has_antenna,
+        has_power=has_power,
     )

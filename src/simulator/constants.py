@@ -73,15 +73,20 @@ USSA1976_LAYERS: tuple[tuple[float, float, float], ...] = (
     (71_000.0, 214.65, -0.002),
 )
 
-# KSP 1.x stock drag model (Physics.cfg): global multipliers and FloatCurves as
-# (time, value, in_tangent, out_tangent) keys. docs/08 section 4.6 mirrors these numbers.
+# KSP 1.12.5 (build 03190) stock drag model, from the game's Physics.cfg: global multipliers and
+# FloatCurves as (time, value, in_tangent, out_tangent) keys. docs/08 section 4.6 mirrors them.
 KSP_DRAG_GLOBALS: dict[str, float] = {
     "DRAG_MULTIPLIER": 8.0,              # dragMultiplier
     "DRAG_CUBE_MULTIPLIER": 0.1,         # dragCubeMultiplier
 }
 KSP_DRAG_CURVES: dict[str, tuple[tuple[float, float, float, float], ...]] = {
     # Face looking upstream (x = Mach).
-    "DRAG_TIP": ((0.0, 1.0, 0.0, 0.0), (25.0, 1.0, 0.0, 0.0)),
+    "DRAG_TIP": (
+        (0.0, 1.0, 0.0, 0.0),
+        (0.85, 1.19, 0.6960422, 0.6960422),
+        (1.1, 2.83, 0.730473, 0.730473),
+        (5.0, 4.0, 0.0, 0.0),
+    ),
     # Face parallel to the flow: skin friction (x = Mach).
     "DRAG_SURFACE": (
         (0.0, 0.02, 0.0, 0.0),
@@ -112,20 +117,23 @@ KSP_DRAG_CURVES: dict[str, tuple[tuple[float, float, float, float], ...]] = {
         (14.0, 0.9, 0.007694946, 0.007694946),
         (25.0, 0.95, 0.0, 0.0),
     ),
-    # Drag-cube face coefficient -> effective Cd (x = cube drag, 0..1).
+    # Drag-cube face coefficient -> Cd (x = cube drag, 0..1).
     "DRAG_CD": (
         (0.05, 0.0025, 0.15, 0.15),
-        (0.15, 0.0225, 0.3, 0.3),
-        (0.25, 0.0625, 0.5, 0.5),
-        (0.35, 0.1225, 0.7, 0.7),
-        (0.45, 0.2025, 0.9, 0.9),
-        (0.55, 0.3025, 1.1, 1.1),
-        (0.65, 0.4225, 1.3, 1.3),
-        (0.75, 0.5625, 1.5, 1.5),
-        (0.8, 0.66, 2.3775, 2.3775),
-        (0.85, 0.8, 2.733777, 2.733777),
+        (0.4, 0.15, 0.3963967, 0.3963967),
+        (0.7, 0.35, 0.9066986, 0.9066986),
+        (0.75, 0.45, 3.213604, 3.213604),
+        (0.8, 0.66, 3.49833, 3.49833),
+        (0.85, 0.8, 2.212924, 2.212924),
         (0.9, 0.89, 1.1, 1.1),
         (1.0, 1.0, 1.0, 1.0),
+    ),
+    # Each face's Cd is then raised to this power (x = Mach): pointed faces win big supersonic.
+    "DRAG_CD_POWER": (
+        (0.0, 1.0, 0.0, 0.00715953),
+        (0.85, 1.25, 0.7780356, 0.7780356),
+        (1.1, 2.5, 0.2492796, 0.2492796),
+        (5.0, 3.0, 0.0, 0.0),
     ),
     # Pseudo-Reynolds correction (x = density * speed, kg/(m^2 s)).
     "DRAG_PSEUDOREYNOLDS": (
@@ -159,13 +167,8 @@ SIM_PARAMS: dict[str, float] = {
     "MAX_FLIGHT_TIME_S": 3_600.0,        # Hard cap on simulated mission time, s
     "TELEMETRY_INTERVAL_S": 5.0,         # Dense telemetry sampling period in active phases, s
     # --- Aerodynamics ---
-    "CUBE_TIP_DRAG": 0.9,                # calib: drag-cube coefficient of the blunt stack top
-    "CUBE_TAIL_DRAG": 0.8,               # calib: drag-cube coefficient of the engine-end face
-    "CUBE_SIDE_DRAG": 0.7,               # calib: drag-cube coefficient of the cylinder sides
-    "PART_BULK_DENSITY_T_M3": 1.0,       # calib: part length = wet mass / (density * area)
-    "NOSECONE_DRAG_FACTOR": 0.65,        # NOSECONE_AERO: -35% drag coefficient (docs/08 2.4)
+    "RING_MIN_AREA_M2": 0.1,             # Smaller diameter steps between stack parts are ignored
     "DEFAULT_STACK_AREA_M2": 1.2,        # Frontal area when no tank defines it (1.25m payload)
-    "FIN_DRAG_AREA_M2": 0.02,            # calib: extra frontal drag area per Basic Fin
     "CN_ALPHA_PER_RAD": 2.0,             # Slender-body normal-force slope (per radian of AoA)
     # --- Guidance (MechJeb/kRPC-like autopilot) ---
     "MAX_Q_ZONE_PA": 10_000.0,           # calib: q above which max_q_throttle_pct applies, Pa

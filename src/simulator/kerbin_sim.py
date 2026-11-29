@@ -29,12 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from simulator.aero import (
-    DRAG_FORCE_SCALE,
-    face_weights,
-    mach_coefficients,
-    pseudo_reynolds_multiplier,
-)
+from simulator.aero import DRAG_FORCE_SCALE, area_drag, pseudo_reynolds_multiplier
 from simulator.atmosphere import density_and_sound, pressure_atm
 from simulator.constants import KERBIN_CONSTANTS, KSC_LAUNCH_SITE, SIM_PARAMS
 from simulator.mission import (
@@ -136,14 +131,15 @@ class _Abort(Exception):
 
 
 # ============================================================================= dynamics
-Weights = tuple[float, float, float]
+# Drag state held fixed over a step: (cos AoA, sin AoA, tip table, tail table, side table).
+Weights = tuple[float, float, list[float], list[float], list[float]]
 
 
 def _drag_kn_per_q_speed(rho: float, speed: float, sound: float, weights: Weights) -> float:
     """KSP stock drag force divided by (0.5 * rho * v): F = 0.5 rho v^2 * this / v, in kN*s/m."""
-    surf, tip, tail = mach_coefficients(speed / sound)
-    area_drag = weights[0] * surf + weights[1] * tip + weights[2] * tail
-    return area_drag * pseudo_reynolds_multiplier(rho * speed) * DRAG_FORCE_SCALE
+    cos_a, sin_a, tip, tail, side = weights
+    area = area_drag(speed / sound, cos_a, sin_a, tip, tail, side)
+    return area * pseudo_reynolds_multiplier(rho * speed) * DRAG_FORCE_SCALE
 
 
 def _accel(r: Vec3, v: Vec3, m: float, thrust: Vec3, weights: Weights) -> Vec3:
@@ -435,7 +431,8 @@ class _Flight:
 
         # --- forces and the G-meter (proper acceleration = non-gravitational force / mass)
         m = veh.mass_t
-        weights = face_weights(aoa, *veh.drag_faces())  # AoA exposes the long side faces
+        a_rad = math.radians(aoa)  # AoA exposes the long side faces
+        weights = (math.cos(a_rad), math.sin(a_rad), *veh.drag_tables())
         thrust_vec = v_scale(self.att, thrust)
         if speed > 0.0 and rho > 0.0:
             drag_vec = v_scale(

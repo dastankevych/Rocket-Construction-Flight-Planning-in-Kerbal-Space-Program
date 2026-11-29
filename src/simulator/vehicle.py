@@ -18,14 +18,28 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any
 
-from simulator.aero import cube_cd
+from simulator.aero import face_sum_table
 from simulator.constants import KERBIN_CONSTANTS, SIM_PARAMS
 from simulator.mission import DesignError
-from simulator.parts import PartSpec, parse_stage_tokens
+from simulator.parts import (
+    KSP_DRAG_CUBES,
+    KSP_DRAG_CUBES_SHROUDED,
+    PAYLOAD_CATALOG,
+    PAYLOAD_DRAG_CUBE,
+    PAYLOAD_PROXY_MASS_T,
+    DragCube,
+    PartSpec,
+    parse_stage_tokens,
+)
 
 G0 = KERBIN_CONSTANTS["G0"]
+# Parts that stack along the rocket axis (wheels and parachutes sit inside the stack and never
+# change its outline; fins and radial SRBs are side-mounted).
+_STACK_CATEGORIES = ("payload", "fuel_tank", "liquid_engine", "decoupler", "aero_nosecone")
+_STACK_TOKENS_EXTRA = ("HEATSHIELD_1M",)
 _EPS_FUEL_T = 1e-9
 
 
@@ -72,15 +86,12 @@ class Stage:
     srbs: list[SrbState]
     has_decoupler: bool
     n_reaction_wheels: int
-    has_nosecone: bool
-    tank_area_m2: float
-    radial_srb_area_m2: float
-    core_srb_area_m2: float
+    axial: tuple[tuple[str, float], ...]  # stack parts top-down: (token, mass t); nose cone first
+    radial: tuple[tuple[str, int], ...]  # side-mounted parts with drag: (token, count)
     sym_fins: int
     asym_fins: int
     payload_mass_t: float
     cost: int
-    side_area_m2: float = 0.0  # one drag-cube side face: sum of part length x diameter
 
     @property
     def mass_t(self) -> float:
@@ -110,27 +121,22 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
     cost = 0
     engines: list[EngineGroup] = []
     srbs: list[SrbState] = []
-    tank_area = 0.0
     srb_groups: list[EngineGroup] = []
     n_wheels = sym_fins = asym_fins = 0
-    has_decoupler = has_nosecone = False
+    has_decoupler = False
+    axial: list[tuple[str, float]] = []
+    radial: list[tuple[str, int]] = []
 
-    side_area = 0.0
-    bulk = SIM_PARAMS["PART_BULK_DENSITY_T_M3"]
-    stack_area = max(
-        [SIM_PARAMS["DEFAULT_STACK_AREA_M2"]] + [sp.drag_area for sp, _ in summary.items]
-    )
     for spec, count in summary.items:
         cost += spec.cost * count
-        if spec.category != "aero_fin":
-            # Approximate length from the part's volume; side face = length x diameter.
-            area = spec.drag_area if spec.drag_area > 0.0 else stack_area
-            length = spec.m_wet / (bulk * area)
-            side_area += count * length * 2.0 * math.sqrt(area / math.pi)
+        if spec.category in _STACK_CATEGORIES or spec.token in _STACK_TOKENS_EXTRA:
+            if count == 1:
+                axial.append((spec.token, spec.m_wet))
+            else:  # several identical stack parts side by side
+                radial.append((spec.token, count))
         if spec.category == "fuel_tank":
             dry += spec.m_dry * count
             liquid += spec.fuel_mass * count
-            tank_area = max(tank_area, spec.drag_area)
         elif spec.category == "liquid_engine":
             dry += spec.m_dry * count
             engines.append(EngineGroup(spec, count))
@@ -147,9 +153,8 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
                 has_decoupler = True
             elif spec.category == "control":
                 n_wheels += count
-            elif spec.category == "aero_nosecone":
-                has_nosecone = True
             elif spec.category == "aero_fin":
+                radial.append((spec.token, count))
                 if count >= 3:
                     sym_fins += count
                 else:
@@ -158,12 +163,13 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
     # SRBs are radial strap-ons when mirrored (x2+) or mounted beside a liquid core;
     # a lone SRB in a stage without tanks/engines is the core stack itself.
     has_liquid_core = bool(engines) or liquid > 0.0
-    radial = core = 0.0
     for g in srb_groups:
         if g.count >= 2 or has_liquid_core:
-            radial += g.spec.drag_area * g.count
+            radial.append((g.spec.token, g.count))
         else:
-            core = max(core, g.spec.drag_area)
+            axial.append((g.spec.token, g.spec.m_wet))
+    # A nose cone belongs on top of its stage's stack (below a stage above, it is occluded).
+    axial.sort(key=lambda item: item[0] != "NOSECONE_AERO")
 
     return Stage(
         number=number,
@@ -176,15 +182,12 @@ def _build_stage(number: int, role: str, tokens: list[str]) -> Stage:
         srbs=srbs,
         has_decoupler=has_decoupler,
         n_reaction_wheels=n_wheels,
-        has_nosecone=has_nosecone,
-        tank_area_m2=tank_area,
-        radial_srb_area_m2=radial,
-        core_srb_area_m2=core,
+        axial=tuple(axial),
+        radial=tuple(radial),
         sym_fins=sym_fins,
         asym_fins=asym_fins,
         payload_mass_t=payload,
         cost=cost,
-        side_area_m2=side_area,
     )
 
 
@@ -202,7 +205,9 @@ class Vehicle:
     active_idx: int | None = None  # index into `stages` of the firing stage
     _aero_key: int = field(default=-1, repr=False)
     _frontal: float = field(default=0.0, repr=False)
-    _faces: tuple[float, float, float] = field(default=(0.0, 0.0, 0.0), repr=False)
+    _drag_tables: tuple[list[float], list[float], list[float]] = field(
+        default=([0.0], [0.0], [0.0]), repr=False
+    )
     _core_radius: float = field(default=0.0, repr=False)
     _wheels: int = field(default=0, repr=False)
     _asym_fins: int = field(default=0, repr=False)
@@ -329,41 +334,75 @@ class Vehicle:
             self.active_idx -= 1
 
     # ------------------------------------------------------------------ aerodynamics
+    def _stack_cubes(self) -> list[DragCube]:
+        """Drag cubes of the attached axial stack, top-down (engines shrouded if not last)."""
+        axial = [item for s in self.attached for item in s.axial]
+        cubes = []
+        for i, (token, mass) in enumerate(axial):
+            if token in PAYLOAD_CATALOG:
+                k = max(1.0, mass / PAYLOAD_PROXY_MASS_T)  # heavier payload: longer capsule body
+                base = PAYLOAD_DRAG_CUBE
+                cubes.append(
+                    DragCube(base.top, base.bottom, tuple((a * k, d) for a, d in base.sides))
+                )
+            elif token in KSP_DRAG_CUBES_SHROUDED and i < len(axial) - 1:
+                cubes.append(KSP_DRAG_CUBES_SHROUDED[token])
+            else:
+                cubes.append(KSP_DRAG_CUBES[token])
+        return cubes
+
     def _refresh_aero(self) -> None:
-        """Recompute per-configuration values (aero faces, wheels, fins); they change at staging."""
+        """Recompute per-configuration values (drag cube, wheels, fins); they change at staging.
+
+        Stack occlusion follows KSP: only the top part's top face and the bottom part's bottom face
+        meet the flow head-on, plus the exposed ring wherever a wider part sits under a narrower
+        one (e.g. a 2.5 m tank below a 1.25 m stage) or vice versa. Every part's side faces are
+        exposed; radial SRBs, side-by-side parts and fins add their whole cubes.
+        """
         key = len(self.attached)
         if key == self._aero_key:
             return
-        core = SIM_PARAMS["DEFAULT_STACK_AREA_M2"]
-        radial = side = 0.0
-        fins = 0
+        cubes = self._stack_cubes()
+        ring_min = SIM_PARAMS["RING_MIN_AREA_M2"]
+        tip: list[tuple[float, float]] = []
+        tail: list[tuple[float, float]] = []
+        side: list[tuple[float, float]] = []
+        if cubes:
+            tip.append(cubes[0].top)
+            tail.append(cubes[-1].bottom)
+            for upper, lower in pairwise(cubes):
+                if lower.top[0] - upper.bottom[0] > ring_min:
+                    tip.append((lower.top[0] - upper.bottom[0], lower.top[1]))
+                if upper.bottom[0] - lower.top[0] > ring_min:
+                    tail.append((upper.bottom[0] - lower.top[0], upper.bottom[1]))
+            for cube in cubes:
+                side.extend((a / 4.0, d) for a, d in cube.sides)
+        core = max(
+            [SIM_PARAMS["DEFAULT_STACK_AREA_M2"]] + [max(c.top[0], c.bottom[0]) for c in cubes]
+        )
+        frontal = core
         for s in self.attached:
-            core = max(core, s.tank_area_m2, s.core_srb_area_m2)
-            radial += s.radial_srb_area_m2
-            fins += s.sym_fins + s.asym_fins
-            side += s.side_area_m2
-        frontal = core + radial + fins * SIM_PARAMS["FIN_DRAG_AREA_M2"]
-        has_nose = any(s.has_nosecone for s in self.attached)
-        nose = SIM_PARAMS["NOSECONE_DRAG_FACTOR"] if has_nose else 1.0
+            for token, count in s.radial:
+                cube = KSP_DRAG_CUBES[token]
+                tip.append((cube.top[0] * count, cube.top[1]))
+                tail.append((cube.bottom[0] * count, cube.bottom[1]))
+                side.extend((a * count / 4.0, d) for a, d in cube.sides)
+                frontal += cube.top[0] * count
         self._frontal = frontal
         self._core_radius = math.sqrt(core / math.pi)
         self._wheels = sum(s.n_reaction_wheels for s in self.attached)
         self._asym_fins = sum(s.asym_fins for s in self.attached)
-        self._faces = (
-            nose * frontal * cube_cd(SIM_PARAMS["CUBE_TIP_DRAG"]),
-            nose * frontal * cube_cd(SIM_PARAMS["CUBE_TAIL_DRAG"]),
-            nose * side * cube_cd(SIM_PARAMS["CUBE_SIDE_DRAG"]),
-        )
+        self._drag_tables = (face_sum_table(tip), face_sum_table(tail), face_sum_table(side))
         self._aero_key = key
 
     def frontal_area_m2(self) -> float:
         self._refresh_aero()
         return self._frontal
 
-    def drag_faces(self) -> tuple[float, float, float]:
-        """(tip, tail, one side) face area x DRAG_CD(cube drag), m^2, nosecone factor applied."""
+    def drag_tables(self) -> tuple[list[float], list[float], list[float]]:
+        """Mach-tabulated KSP face sums (tip, tail, one side) for aero.area_drag."""
         self._refresh_aero()
-        return self._faces
+        return self._drag_tables
 
     def core_radius_m(self) -> float:
         self._refresh_aero()

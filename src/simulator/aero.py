@@ -1,34 +1,37 @@
-"""KSP 1.x stock drag model: drag-cube faces weighted by the stock Physics.cfg curves.
+"""KSP 1.12 stock drag model: per-part drag-cube faces weighted by the stock Physics.cfg curves.
 
-KSP gives every part a "drag cube" (6 faces with area and drag coefficient). Each step, for each
-face it takes dot = (face normal . flow direction), maps it to [0, 1], and interpolates the
-Mach-dependent curves (PhysicsGlobals.DragCurveValue):
+Every KSP part has a "drag cube": 6 faces, each with an area and a raw drag coefficient. For each
+face, with dot = (face normal . flight direction) mapped to dotN = (dot + 1) / 2:
 
-    dotN <= 0.5 :  lerp(TAIL(M), SURFACE(M), 2 dotN)       (faces looking downstream)
-    dotN >  0.5 :  lerp(SURFACE(M), TIP(M), 2 dotN - 1)    (faces looking upstream)
-    value *= MULTIPLIER(M)
-
-    area_drag = sum(face_area * DRAG_CD(face_cube_drag) * value)
+    Cd_face = DRAG_CD(cube_drag) ** DRAG_CD_POWER(M)
+    value   = lerp(TAIL(M), SURFACE(M), 2 dotN)        if dotN <= 0.5   (face looks downstream)
+            = lerp(SURFACE(M), TIP(M), 2 dotN - 1)     otherwise        (face looks upstream)
+    area_drag = MULTIPLIER(M) * sum(face_area * Cd_face * value)
     F [kN]    = q [kPa] * area_drag * dragMultiplier (8) * dragCubeMultiplier (0.1)
                 * PSEUDOREYNOLDS(rho * v)
 
-Curves are copied from a stock Physics.cfg (KSP 1.x, see docs/08 section 4.6). We have no
-per-part cubes, so the vehicle is approximated by one stack cube: a tip face and a tail face with
-the stack's frontal area, and four side faces of area length x diameter (length estimated from
-part volume). With flow at angle of attack `a` in one side-face plane the face dots are cos(a),
--cos(a), sin(a), -sin(a), 0, 0, which makes AoA drag large exactly as in KSP.
+Curves and multipliers are the stock KSP 1.12.5 Physics.cfg (docs/08 section 4.6); the order of
+operations follows that file's own comments. Faces come from the per-part drag cubes in KSP's
+PartDatabase.cfg (simulator.parts.KSP_DRAG_CUBES), assembled into a vehicle by vehicle.py.
 
-All curves are tabulated once at import so the integrator pays a few list lookups per force.
+With flow at angle of attack `a` in one side-face plane, the face dots are cos a (tip faces),
+-cos a (tail faces) and sin a, -sin a, 0, 0 for the four side directions. Because DRAG_CD_POWER
+depends on Mach, the per-vehicle sums  T_g(M) = sum_g(area * Cd_face(M))  for the tip, tail and
+side face groups are tabulated once per staging state (`face_sum_table`), and the integrator
+combines them with the global curves in `area_drag`.
 """
 
 from __future__ import annotations
 
 import math
 from bisect import bisect_right
+from collections.abc import Iterable
+from functools import lru_cache
 
 from simulator.constants import KSP_DRAG_CURVES, KSP_DRAG_GLOBALS
 
 Key = tuple[float, float, float, float]  # (time, value, in_tangent, out_tangent)
+Face = tuple[float, float]  # (area m^2, raw drag-cube coefficient)
 
 
 class FloatCurve:
@@ -66,6 +69,7 @@ SURFACE = FloatCurve(KSP_DRAG_CURVES["DRAG_SURFACE"])
 TAIL = FloatCurve(KSP_DRAG_CURVES["DRAG_TAIL"])
 MULTIPLIER = FloatCurve(KSP_DRAG_CURVES["DRAG_MULTIPLIER"])
 DRAG_CD = FloatCurve(KSP_DRAG_CURVES["DRAG_CD"])
+DRAG_CD_POWER = FloatCurve(KSP_DRAG_CURVES["DRAG_CD_POWER"])
 PSEUDO_REYNOLDS = FloatCurve(KSP_DRAG_CURVES["DRAG_PSEUDOREYNOLDS"])
 
 # q [Pa] -> q [kPa] times the global multipliers: F [kN] = q_Pa * area_drag * DRAG_FORCE_SCALE.
@@ -74,30 +78,51 @@ DRAG_FORCE_SCALE = (
 )
 
 
+def face_cd(cube_drag: float, mach: float) -> float:
+    """Effective Cd of one face: DRAG_CD(cube drag) ** DRAG_CD_POWER(Mach)."""
+    return DRAG_CD.evaluate(cube_drag) ** DRAG_CD_POWER.evaluate(mach)
+
+
 def drag_curve_value(dot_normalized: float, mach: float) -> float:
-    """KSP PhysicsGlobals.DragCurveValue for one face (dot mapped to [0, 1])."""
+    """KSP PhysicsGlobals.DragCurveValue for one face (dot mapped to [0, 1]), incl. MULTIPLIER."""
     surface = SURFACE.evaluate(mach)
     if dot_normalized <= 0.5:
-        value = TAIL.evaluate(mach) + (surface - TAIL.evaluate(mach)) * (dot_normalized * 2.0)
+        tail = TAIL.evaluate(mach)
+        value = tail + (surface - tail) * (dot_normalized * 2.0)
     else:
         value = surface + (TIP.evaluate(mach) - surface) * (dot_normalized * 2.0 - 1.0)
     return value * MULTIPLIER.evaluate(mach)
 
 
+def reference_area_drag(faces: Iterable[tuple[float, float, float]], mach: float) -> float:
+    """Direct per-face KSP sum over (area, cube_drag, dot) triples. Slow; for tests and audits."""
+    total = 0.0
+    for area, cube_drag, dot in faces:
+        total += area * face_cd(cube_drag, mach) * drag_curve_value((dot + 1.0) * 0.5, mach)
+    return total
+
+
 # ------------------------------------------------------------------------- lookup tables
-_MACH_STEP = 0.01
+MACH_STEP = 0.01
 _MACH_MAX = 25.0
-_INV_MACH_STEP = 1.0 / _MACH_STEP
-_N_MACH = round(_MACH_MAX / _MACH_STEP)
-_M_SURF: list[float] = []
-_M_TIP: list[float] = []
-_M_TAIL: list[float] = []
+_INV_MACH_STEP = 1.0 / MACH_STEP
+_N_MACH = round(_MACH_MAX / MACH_STEP)
+_SURF: list[float] = []
+_TIPV: list[float] = []
+_TAILV: list[float] = []
 for _i in range(_N_MACH + 1):
-    _m = _i * _MACH_STEP
+    _m = _i * MACH_STEP
     _mult = MULTIPLIER.evaluate(_m)
-    _M_SURF.append(SURFACE.evaluate(_m) * _mult)
-    _M_TIP.append(TIP.evaluate(_m) * _mult)
-    _M_TAIL.append(TAIL.evaluate(_m) * _mult)
+    _SURF.append(SURFACE.evaluate(_m) * _mult)
+    _TIPV.append(TIP.evaluate(_m) * _mult)
+    _TAILV.append(TAIL.evaluate(_m) * _mult)
+
+# Per-vehicle face sums depend on Mach only through DRAG_CD_POWER, which is constant above its
+# last key (Mach 5): tabulate up to there and clamp beyond.
+SUM_MACH_STEP = 0.02
+SUM_MACH_MAX = KSP_DRAG_CURVES["DRAG_CD_POWER"][-1][0]
+_N_SUM = round(SUM_MACH_MAX / SUM_MACH_STEP)
+_POWER_GRID = [DRAG_CD_POWER.evaluate(i * SUM_MACH_STEP) for i in range(_N_SUM + 1)]
 
 _RE_LOG_MIN, _RE_LOG_MAX, _RE_LOG_STEP = -4.0, 4.0, 0.01
 _N_RE = round((_RE_LOG_MAX - _RE_LOG_MIN) / _RE_LOG_STEP)
@@ -106,19 +131,62 @@ _RE_TABLE = [
 ]
 
 
-def mach_coefficients(mach: float) -> tuple[float, float, float]:
-    """(SURFACE*MULT, TIP*MULT, TAIL*MULT) at a Mach number, from the tabulated stock curves."""
-    x = mach * _INV_MACH_STEP
-    if x >= _N_MACH:
-        return _M_SURF[-1], _M_TIP[-1], _M_TAIL[-1]
-    x = max(x, 0.0)
+def face_sum_table(faces: Iterable[Face]) -> list[float]:
+    """Tabulate sum(area * DRAG_CD(d) ** DRAG_CD_POWER(M)) on the SUM_MACH grid (cached)."""
+    merged: dict[float, float] = {}
+    for area, cube_drag in faces:
+        if area > 0.0:
+            merged[cube_drag] = merged.get(cube_drag, 0.0) + area
+    return _face_sum_table(tuple(sorted(merged.items())))
+
+
+@lru_cache(maxsize=4096)
+def _face_sum_table(faces: tuple[tuple[float, float], ...]) -> list[float]:
+    items = [(DRAG_CD.evaluate(d), math.log(DRAG_CD.evaluate(d)), a) for d, a in faces]
+    return [sum(a * math.exp(p * log_cd) for _, log_cd, a in items) for p in _POWER_GRID]
+
+
+def _lookup(table: list[float], x: float) -> float:
     i = int(x)
+    if i >= len(table) - 1:
+        return table[-1]
     f = x - i
-    return (
-        _M_SURF[i] + f * (_M_SURF[i + 1] - _M_SURF[i]),
-        _M_TIP[i] + f * (_M_TIP[i + 1] - _M_TIP[i]),
-        _M_TAIL[i] + f * (_M_TAIL[i + 1] - _M_TAIL[i]),
-    )
+    return table[i] + f * (table[i + 1] - table[i])
+
+
+def area_drag(
+    mach: float,
+    cos_a: float,
+    sin_a: float,
+    tip: list[float],
+    tail: list[float],
+    side: list[float],
+) -> float:
+    """Total KSP area-drag (m^2) from tabulated face-group sums at a Mach number and AoA.
+
+    `cos_a` >= 0 means nose first (tip faces upstream); negative means flying tail first.
+    `side` is the sum for ONE side direction (each part's four side faces averaged).
+    """
+    m = max(mach, 0.0)
+    x = m * _INV_MACH_STEP
+    if x >= _N_MACH:
+        surf, tipv, tailv = _SURF[-1], _TIPV[-1], _TAILV[-1]
+    else:
+        i = int(x)
+        f = x - i
+        surf = _SURF[i] + f * (_SURF[i + 1] - _SURF[i])
+        tipv = _TIPV[i] + f * (_TIPV[i + 1] - _TIPV[i])
+        tailv = _TAILV[i] + f * (_TAILV[i + 1] - _TAILV[i])
+    xs = m / SUM_MACH_STEP
+    t_tip, t_tail, t_side = _lookup(tip, xs), _lookup(tail, xs), _lookup(side, xs)
+    if cos_a < 0.0:  # flying backwards: the tail faces lead
+        t_tip, t_tail = t_tail, t_tip
+        cos_a = -cos_a
+    sin_a = abs(sin_a)
+    lead = t_tip * (surf * (1.0 - cos_a) + tipv * cos_a)
+    trail = t_tail * (surf * (1.0 - cos_a) + tailv * cos_a)
+    sides = t_side * (surf * (4.0 - 2.0 * sin_a) + (tipv + tailv) * sin_a)
+    return lead + trail + sides
 
 
 def pseudo_reynolds_multiplier(rho_v: float) -> float:
@@ -131,36 +199,3 @@ def pseudo_reynolds_multiplier(rho_v: float) -> float:
     i = int(x)
     f = x - i
     return _RE_TABLE[i] + f * (_RE_TABLE[i + 1] - _RE_TABLE[i])
-
-
-def face_weights(
-    aoa_deg: float, tip_cda: float, tail_cda: float, side_cda: float
-) -> tuple[float, float, float]:
-    """Weights (w_surface, w_tip, w_tail) so that area_drag = w_s*S' + w_tip*TIP' + w_tail*TAIL'.
-
-    `*_cda` are face area x DRAG_CD(cube drag) for the tip face, tail face and ONE side face;
-    S', TIP', TAIL' are the MULTIPLIER-scaled curves from `mach_coefficients`. Flow at angle of
-    attack `aoa_deg` lies in one side-face plane: face dots cos a, -cos a, sin a, -sin a, 0, 0.
-    """
-    a = math.radians(min(max(aoa_deg, 0.0), 180.0))
-    c, s = math.cos(a), abs(math.sin(a))
-    if c >= 0.0:  # nose into the wind: tip face upstream, tail face downstream
-        up_face, down_face = tip_cda, tail_cda
-    else:  # flying backwards: the tail face leads
-        up_face, down_face = tail_cda, tip_cda
-        c = -c
-    w_surface = (up_face + down_face) * (1.0 - c) + side_cda * (4.0 - 2.0 * s)
-    w_tip = up_face * c + side_cda * s
-    w_tail = down_face * c + side_cda * s
-    return w_surface, w_tip, w_tail
-
-
-def area_drag(mach: float, weights: tuple[float, float, float]) -> float:
-    """Total KSP area-drag (m^2) for precomputed face weights at a Mach number."""
-    surf, tip, tail = mach_coefficients(mach)
-    return weights[0] * surf + weights[1] * tip + weights[2] * tail
-
-
-def cube_cd(cube_drag: float) -> float:
-    """DRAG_CD: maps a drag-cube face coefficient (0..1) to the effective face Cd."""
-    return DRAG_CD.evaluate(cube_drag)

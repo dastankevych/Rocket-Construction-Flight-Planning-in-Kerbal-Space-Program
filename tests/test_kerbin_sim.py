@@ -16,14 +16,17 @@ from pathlib import Path
 import pytest
 
 from simulator.aero import (
+    DRAG_CD,
+    DRAG_CD_POWER,
     MULTIPLIER,
     TAIL,
+    TIP,
     FloatCurve,
     area_drag,
-    cube_cd,
-    drag_curve_value,
-    face_weights,
+    face_cd,
+    face_sum_table,
     pseudo_reynolds_multiplier,
+    reference_area_drag,
 )
 from simulator.atmosphere import (
     _BASES,
@@ -59,7 +62,7 @@ from simulator.orbit import (
     v_dot,
     v_norm,
 )
-from simulator.parts import get_part_spec
+from simulator.parts import KSP_DRAG_CUBES, get_part_spec
 from simulator.vehicle import EngineGroup, Vehicle
 
 # --------------------------------------------------------------------------- fixtures
@@ -190,33 +193,75 @@ def test_stock_drag_curves_reproduce_physics_cfg_keys() -> None:
         curve = FloatCurve(keys)
         for t, value, *_ in keys:
             assert curve.evaluate(t) == pytest.approx(value, abs=1e-9), (name, t)
+    # KSP 1.12.5 shapes: tip drag rises transonic, base drag collapses supersonic, and the Cd
+    # power turns pointed faces nearly drag-free at high Mach.
+    assert TIP.evaluate(1.1) == pytest.approx(2.83) and TIP.evaluate(8.0) == pytest.approx(4.0)
     assert MULTIPLIER.evaluate(0.5) == 0.5 and MULTIPLIER.evaluate(1.1) == pytest.approx(1.3)
-    assert TAIL.evaluate(3.0) < 0.25  # base drag collapses once supersonic
-    assert cube_cd(1.0) == pytest.approx(1.0) and cube_cd(0.5) == pytest.approx(0.25, abs=0.01)
+    assert TAIL.evaluate(3.0) < 0.25
+    assert DRAG_CD_POWER.evaluate(0.0) == 1.0 and DRAG_CD_POWER.evaluate(6.0) == 3.0
+    assert DRAG_CD.evaluate(1.0) == pytest.approx(1.0)
+    assert face_cd(0.32, 2.0) < 0.01  # pointed nose cone face
+    assert face_cd(0.91, 2.0) > 0.5  # blunt tank top
 
 
 @pytest.mark.parametrize("aoa", [0.0, 7.0, 35.0, 90.0, 150.0])
-@pytest.mark.parametrize("mach", [0.3, 1.05, 3.0])
-def test_face_weights_match_ksp_per_face_drag(aoa: float, mach: float) -> None:
-    """aero.face_weights is an exact regrouping of KSP's per-face DragCurveValue sum."""
+@pytest.mark.parametrize("mach", [0.3, 1.05, 3.0, 7.0])
+def test_tabulated_drag_matches_ksp_per_face_sum(aoa: float, mach: float) -> None:
+    """aero.area_drag (tabulated group sums) equals KSP's direct per-face sum incl. Cd power."""
+    tip_faces = [(1.213, 0.4635), (0.3, 0.95)]
+    tail_faces = [(1.213, 0.8416)]
+    side_faces = [(2.431 / 4, 0.7695), (4.779 / 4, 0.7737), (0.5039 / 4, 0.9864)]
     a = math.radians(aoa)
-    dots = (math.cos(a), -math.cos(a), math.sin(a), -math.sin(a), 0.0, 0.0)
-    cdas = (1.3, 0.7, 2.0, 2.0, 2.0, 2.0)
-    direct = sum(
-        cd * drag_curve_value((d + 1.0) * 0.5, mach) for d, cd in zip(dots, cdas, strict=True)
+    c, s = math.cos(a), math.sin(a)
+    faces = [(ar, d, c) for ar, d in tip_faces] + [(ar, d, -c) for ar, d in tail_faces]
+    for dot in (s, -s, 0.0, 0.0):
+        faces += [(ar, d, dot) for ar, d in side_faces]
+    direct = reference_area_drag(faces, mach)
+    tables = (face_sum_table(tip_faces), face_sum_table(tail_faces), face_sum_table(side_faces))
+    assert area_drag(mach, c, s, *tables) == pytest.approx(direct, rel=3e-3)
+
+
+def test_drag_follows_ksp_shape_rules() -> None:
+    def cda(vehicle: Vehicle, mach: float, aoa: float = 0.0) -> float:
+        a = math.radians(aoa)
+        return area_drag(mach, math.cos(a), math.sin(a), *vehicle.drag_tables())
+
+    pod_topped = Vehicle.from_rocket_json(rocket())
+    blunt = Vehicle.from_rocket_json(
+        {"stages_top_down": [{"parts": ["TANK_FLT400", "ENG_SWIVEL"]}]}
     )
-    assert area_drag(mach, face_weights(aoa, 1.3, 0.7, 2.0)) == pytest.approx(direct, rel=2e-3)
+    # A blunt (tank) top has the transonic drag peak; a pointed (pod) top loses drag supersonic.
+    assert cda(blunt, 1.1) > 1.5 * cda(blunt, 0.5)
+    assert cda(pod_topped, 2.0) < 0.5 * cda(pod_topped, 0.5)
+    assert cda(pod_topped, 2.0) < 0.3 * cda(blunt, 2.0)
+    # Angle of attack exposes the long side faces.
+    assert cda(pod_topped, 0.5, aoa=10.0) > 1.5 * cda(pod_topped, 0.5)
+    # A nose cone on a tank-topped rocket beats the blunt top at every Mach number.
+    nosed = Vehicle.from_rocket_json(
+        {"stages_top_down": [{"parts": ["TANK_FLT400", "NOSECONE_AERO", "ENG_SWIVEL"]}]}
+    )
+    assert nosed.stages[0].axial[0][0] == "NOSECONE_AERO"  # moved to the top of its stage
+    for mach in (0.5, 1.1, 3.0):
+        assert cda(nosed, mach) < cda(blunt, mach)
+    # Payloads above an engine get its shrouded cube; the bottom engine stays clean.
+    assert pseudo_reynolds_multiplier(1e-3) > 2.0
+    assert pseudo_reynolds_multiplier(200.0) == pytest.approx(0.82, abs=0.01)
 
 
-def test_drag_has_transonic_peak_and_aoa_penalty() -> None:
-    faces = Vehicle.from_rocket_json(rocket()).drag_faces()
-    axial = face_weights(0.0, *faces)
-    subsonic, transonic, supersonic = (area_drag(m, axial) for m in (0.5, 1.1, 3.0))
-    assert transonic > 1.4 * subsonic and supersonic < transonic
-    assert area_drag(0.5, face_weights(10.0, *faces)) > 1.5 * subsonic  # side faces exposed
-    assert pseudo_reynolds_multiplier(1e-3) > 2.0 and pseudo_reynolds_multiplier(
-        200.0
-    ) == pytest.approx(0.82, abs=0.01)
+def test_mixed_diameter_stack_pays_for_exposed_ring() -> None:
+    narrow_on_wide = Vehicle.from_rocket_json(
+        {
+            "stages_top_down": [
+                {"parts": ["PAYLOAD_1.2T", "TANK_FLT400", "ENG_TERRIER"]},
+                {"parts": ["DECOUPLER", "TANK_JUMBO64", "ENG_SKIPPER"]},
+            ]
+        }
+    )
+    wide_only = Vehicle.from_rocket_json(
+        {"stages_top_down": [{"parts": ["PAYLOAD_1.2T", "TANK_JUMBO64", "ENG_SKIPPER"]}]}
+    )
+    ring = area_drag(0.5, 1.0, 0.0, *narrow_on_wide.drag_tables())
+    assert ring > area_drag(0.5, 1.0, 0.0, *wide_only.drag_tables())
 
 
 @pytest.mark.parametrize(
@@ -443,8 +488,11 @@ def test_plan_without_circularization_ends_suborbital() -> None:
 
 def test_docs_late_gravity_turn_is_too_steep() -> None:
     # 9 deg at 7.5 km leaves the stack near-vertical: realistic KSP 1.x outcome is running dry.
-    res = simulate_mission(MISSION, rocket(), plan(gravity_turn_start_m=7500, initial_pitch_deg=9))
-    assert res.error_code == "ERR_DV_SHORT"
+    # (With max_g 3.5 it trips the G-limit first: with KSP 1.12 drag the pod-topped booster burns
+    # out near F/m_dry = 3.6 g, exactly what the static G_max formula predicts.)
+    steep = plan(gravity_turn_start_m=7500, initial_pitch_deg=9)
+    assert simulate_mission(mission(max_g=None), rocket(), steep).error_code == "ERR_DV_SHORT"
+    assert simulate_mission(MISSION, rocket(), steep).error_code == "ERR_G_LIMIT"
 
 
 # ------------------------------------------------------------ constraints & validation
@@ -535,7 +583,16 @@ def test_sim_params_match_reference_doc() -> None:
         assert (f"`{lapse:+g}`" if lapse > 0 else f"`{lapse:g}`") in atmo
     assert f"`{KERBIN_ATMOSPHERE['HEIGHT_SCALE']:g}`" in atmo
     assert "`M = 0.0289644" in atmo and "`R = 8.31432" in atmo and "`γ = 1.4`" in atmo
-    drag_doc = doc[doc.index("### 4.6.") :]
+    cube_doc = doc[doc.index("### 4.7.") :]
+
+    def face(f: tuple[float, float]) -> str:
+        return f"{f[0]:g} / {f[1]:g}"
+
+    for token, cube in KSP_DRAG_CUBES.items():
+        row = next(line for line in cube_doc.splitlines() if line.startswith(f"| `{token}` |"))
+        for f in (cube.top, cube.bottom, *cube.sides):
+            assert face(f) in row, (token, f)
+    drag_doc = doc[doc.index("### 4.6.") : doc.index("### 4.7.")]
     assert f"dragMultiplier = {KSP_DRAG_GLOBALS['DRAG_MULTIPLIER']:g}" in drag_doc
     assert f"dragCubeMultiplier = {KSP_DRAG_GLOBALS['DRAG_CUBE_MULTIPLIER']:g}" in drag_doc
     for name, keys in KSP_DRAG_CURVES.items():

@@ -237,7 +237,7 @@ def body_lift_shape(aoa_deg: float) -> float:
 
 
 def lift_coefficients(
-    aoa_deg: float, body_area_m2: float, n_fins: int
+    aoa_deg: float, body_area_m2: float, n_fins: float
 ) -> tuple[float, float, float]:
     """AoA-dependent factors held over a step: (body lift, fin normal, fin profile drag) in kN per
     Pa of dynamic pressure, before the Mach factors of `lift_mach_factors`."""

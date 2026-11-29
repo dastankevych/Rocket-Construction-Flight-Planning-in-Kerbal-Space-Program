@@ -21,8 +21,8 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any
 
-from simulator.aero import face_sum_table
-from simulator.constants import KERBIN_CONSTANTS, SIM_PARAMS
+from simulator.aero import face_sum_table, lift_mach_factors
+from simulator.constants import KERBIN_CONSTANTS, KSP_LIFT_CURVES, KSP_LIFT_GLOBALS, SIM_PARAMS
 from simulator.mission import DesignError
 from simulator.parts import (
     KSP_DRAG_CUBES,
@@ -42,16 +42,17 @@ from simulator.parts import (
 )
 
 G0 = KERBIN_CONSTANTS["G0"]
-# Stack layout (what stacks, what is surface-mounted, in which order) comes from
-# simulator.parts.stage_layout, shared with the .craft exporter.
-_LIFTING_SURFACES = ("FINS_BASIC",)  # ModuleLiftingSurface: lift/drag curves, no drag cube
-_NO_BODY_LIFT = ("PARACHUTE_MK16",)  # bodyLiftMultiplier = 0 in its part cfg
 # Measured in KSP 1.12: the Terrier flies with its shroud ("Fairing") drag cube even with nothing
 # below it, whether it was never attached (KSPSIM_LOWTWR on the pad) or after its decoupler fired
 # (KSPSIM_REF upper stage in flight); game drag matches that cube within 2%, the clean one is ~40%
 # low. Other engines use the clean cube at the bottom of the stack, as measured for the Swivel.
 _ALWAYS_SHROUDED = ("ENG_TERRIER",)
 _EPS_FUEL_T = 1e-9
+_FIN_DEFLECTION_REF = KSP_LIFT_GLOBALS["FIN_DEFLECTION_LIFT_COEFF"]
+_CTRL_FIN_LIFT_FACTOR = (
+    KSP_LIFT_GLOBALS["LIFT_MULTIPLIER"]
+    * next(v for t, v, *_ in KSP_LIFT_CURVES["Default.lift"] if t >= 0.25)  # ~20 deg max deflection
+)
 
 
 @dataclass
@@ -64,6 +65,10 @@ class EngineGroup:
     @property
     def is_srb(self) -> bool:
         return self.spec.category == "srb"
+
+    @property
+    def propellant(self) -> str:
+        return self.spec.propellant or "LFO"
 
     @property
     def mdot_max(self) -> float:
@@ -91,22 +96,33 @@ class Stage:
     role: str
     items: tuple[tuple[PartSpec, int], ...]
     dry_mass_t: float
-    liquid_capacity_t: float
-    liquid_fuel_t: float
+    propellant_capacity: dict[str, float]
+    propellant_pools: dict[str, float]
     liquid_engines: list[EngineGroup]
     srbs: list[SrbState]
     has_decoupler: bool
     n_reaction_wheels: int
+    wheel_torque_knm: float
     # stack parts top-down: (token, mass t); a payload is its command part (payload token) followed
     # by its ballast tanks, as built in the game (simulator.parts.payload_build)
     axial: tuple[tuple[str, float], ...]
-    radial: tuple[tuple[str, int], ...]  # side-mounted parts with drag: (token, count)
+    radial: tuple[tuple[str, int], ...]  # side-mounted parts: (token, count)
     sym_fins: int
     unpaired_fins: int  # single fins (no SYM): nothing balances their roll torque
     lone_fin_azimuths: tuple[float, ...]  # where each sits on the pad, deg from north
+    lone_fin_specs: tuple[tuple[PartSpec, float], ...]  # (fin PartSpec, pad azimuth deg)
+    ctrl_fin_dlc: float  # controllable fin area (count * deflectionLiftCoeff * ctrlSurfaceArea)
     payload_mass_t: float
-    payload_torque_knm: float  # built-in wheel of the payload's command part
+    payload_torque_knm: float  # built-in wheel of payload / pod / probe command parts
     cost: int
+
+    @property
+    def liquid_capacity_t(self) -> float:
+        return sum(self.propellant_capacity.values())
+
+    @property
+    def liquid_fuel_t(self) -> float:
+        return sum(self.propellant_pools.values())
 
     @property
     def mass_t(self) -> float:
@@ -114,7 +130,7 @@ class Stage:
 
     @property
     def liquid_can_fire(self) -> bool:
-        return bool(self.liquid_engines) and self.liquid_fuel_t > _EPS_FUEL_T
+        return any(self.propellant_pools.get(e.propellant, 0.0) > _EPS_FUEL_T for e in self.liquid_engines)
 
     @property
     def is_spent(self) -> bool:
@@ -126,31 +142,39 @@ class Stage:
         return bool(self.liquid_engines or self.srbs)
 
 
-def _build_stage(number: int, role: str, tokens: list[str], *, top_stage: bool) -> Stage:
+def _build_stage(
+    number: int, role: str, tokens: list[str], *, top_stage: bool, bottom_stage: bool = True
+) -> Stage:
     try:
         summary = parse_stage_tokens(list(tokens))
-        layout = stage_layout(summary.items, top_stage=top_stage)
+        layout = stage_layout(summary.items, top_stage=top_stage, bottom_stage=bottom_stage)
         builds = {
             t: payload_build(PAYLOAD_CATALOG[t].m_wet) for t in layout.axial if t in PAYLOAD_CATALOG
         }
     except (KeyError, ValueError) as exc:
         raise DesignError(f"Stage {number}: {exc}") from exc
 
-    dry = liquid = payload = 0.0
+    dry = payload = wheel_torque = payload_torque = ctrl_fin_dlc = 0.0
+    pools: dict[str, float] = {}
     cost = 0
     engines: list[EngineGroup] = []
     srbs: list[SrbState] = []
     n_wheels = sym_fins = unpaired_fins = 0
+    lone_fin_items: list[PartSpec] = []
     has_decoupler = False
 
     for spec, count in summary.items:
         cost += spec.cost * count
         if spec.category == "fuel_tank":
             dry += spec.m_dry * count
-            liquid += spec.fuel_mass * count
+            prop = spec.propellant or "LFO"
+            pools[prop] = pools.get(prop, 0.0) + spec.fuel_mass * count
         elif spec.category == "liquid_engine":
             dry += spec.m_dry * count
             engines.append(EngineGroup(spec, count))
+            if spec.fuel_mass > 0.0:  # integral tank (e.g. ENG_TWINBOAR)
+                prop = spec.propellant or "LFO"
+                pools[prop] = pools.get(prop, 0.0) + spec.fuel_mass * count
         elif spec.category == "srb":
             dry += spec.m_dry * count
             group = EngineGroup(spec, count)
@@ -159,17 +183,25 @@ def _build_stage(number: int, role: str, tokens: list[str], *, top_stage: bool) 
             dry += spec.m_dry * count
             if spec.category == "payload":
                 payload += spec.m_dry * count
-            elif spec.category == "decoupler":
+            elif spec.category in ("command_pod", "probe") and spec.wheel_torque_knm > 0.0:
+                payload_torque += spec.wheel_torque_knm * count
+            elif spec.category == "decoupler" and not spec.is_radial_decoupler:
                 has_decoupler = True
-            elif spec.category == "control":
+            elif spec.category == "control" and spec.wheel_torque_knm > 0.0:
                 n_wheels += count
+                wheel_torque += spec.wheel_torque_knm * count
             elif spec.category == "aero_fin":
+                if spec.fin_ctrl_frac > 0.0 and count >= 2:
+                    ctrl_fin_dlc += count * spec.fin_lift_coeff * spec.fin_ctrl_frac
                 if count >= 3:
                     sym_fins += count
                 elif count == 1:  # a SYM_X2 pair sits 180 deg apart: its roll torques cancel
                     unpaired_fins += count
+                    lone_fin_items.append(spec)
 
     srbs_radial = any(KSP_PARTS_CATALOG[t].category == "srb" for t, _ in layout.radial)
+    lone_fin_az = pad_azimuth_deg(fin_phi_deg(0, 1, srbs_radial))
+    lone_fin_specs = tuple((spec, lone_fin_az) for spec in lone_fin_items)
     axial: list[tuple[str, float]] = []
     for token in layout.axial:
         if token in builds:
@@ -184,23 +216,22 @@ def _build_stage(number: int, role: str, tokens: list[str], *, top_stage: bool) 
         role=role,
         items=summary.items,
         dry_mass_t=dry,
-        liquid_capacity_t=liquid,
-        liquid_fuel_t=liquid,
+        propellant_capacity=dict(pools),
+        propellant_pools=dict(pools),
         liquid_engines=engines,
         srbs=srbs,
         has_decoupler=has_decoupler,
         n_reaction_wheels=n_wheels,
+        wheel_torque_knm=wheel_torque,
         axial=tuple(axial),
         radial=layout.radial,
         sym_fins=sym_fins,
         unpaired_fins=unpaired_fins,
-        lone_fin_azimuths=tuple(
-            pad_azimuth_deg(fin_phi_deg(0, 1, srbs_radial))
-            for spec, count in summary.items
-            if spec.category == "aero_fin" and count == 1
-        ),
+        lone_fin_azimuths=tuple(az for _, az in lone_fin_specs),
+        lone_fin_specs=lone_fin_specs,
+        ctrl_fin_dlc=ctrl_fin_dlc,
         payload_mass_t=payload,
-        payload_torque_knm=sum(b.torque_knm for b in builds.values()),
+        payload_torque_knm=payload_torque + sum(b.torque_knm for b in builds.values()),
         cost=cost,
     )
 
@@ -224,7 +255,13 @@ class Vehicle:
     )
     _core_radius: float = field(default=0.0, repr=False)
     _wheels: int = field(default=0, repr=False)
+    _wheel_torque_knm: float = field(default=0.0, repr=False)
+    _passive_torque_knm: float = field(default=0.0, repr=False)
+    _ctrl_fin_dlc: float = field(default=0.0, repr=False)
     _unpaired_fins: int = field(default=0, repr=False)
+    _body_lift_area: float = field(default=0.0, repr=False)
+    _fins: float = field(default=0.0, repr=False)
+    _last_pool_mdots: dict[str, float] = field(default_factory=dict, repr=False)
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -257,7 +294,9 @@ class Vehicle:
                 )
             if not all(isinstance(p, str) for p in parts):
                 raise DesignError(f"Stage #{i}: part tokens must be strings")
-            stages.append(_build_stage(number, role, list(parts), top_stage=i == 0))
+            stages.append(
+                _build_stage(number, role, list(parts), top_stage=i == 0, bottom_stage=i == n - 1)
+            )
         v = cls(stages=stages, attached=list(stages), active_idx=len(stages) - 1)
         if not any(s.has_engines for s in stages):
             raise DesignError("Rocket has no engines")
@@ -298,13 +337,19 @@ class Vehicle:
         """(thrust kN, total mdot t/s, liquid mdot t/s, per-SRB mdot t/s) of the active stage."""
         a = self.active
         if a is None:
+            self._last_pool_mdots = {}
             return 0.0, 0.0, 0.0, []
         thrust = 0.0
         liq_mdot = 0.0
+        pool_mdots: dict[str, float] = {}
         if a.liquid_can_fire and throttle > 0.0:
             for e in a.liquid_engines:
-                thrust += e.thrust(p_atm, throttle)
-                liq_mdot += e.mdot_max * throttle
+                if a.propellant_pools.get(e.propellant, 0.0) > _EPS_FUEL_T:
+                    thrust += e.thrust(p_atm, throttle)
+                    md = e.mdot_max * throttle
+                    liq_mdot += md
+                    pool_mdots[e.propellant] = pool_mdots.get(e.propellant, 0.0) + md
+        self._last_pool_mdots = pool_mdots
         srb_mdots: list[float] = []
         for s in a.srbs:
             if s.fuel_t > _EPS_FUEL_T:
@@ -315,13 +360,18 @@ class Vehicle:
         return thrust, liq_mdot + sum(srb_mdots), liq_mdot, srb_mdots
 
     def time_to_flameout(self, liq_mdot: float, srb_mdots: list[float]) -> float:
-        """Seconds until the first propellant pool of the active stage runs dry."""
+        """Seconds until the first active propellant pool of the active stage runs dry."""
         a = self.active
         if a is None:
             return math.inf
         t = math.inf
         if liq_mdot > 0.0:
-            t = a.liquid_fuel_t / liq_mdot
+            if self._last_pool_mdots:
+                for prop, p_mdot in self._last_pool_mdots.items():
+                    if p_mdot > 0.0:
+                        t = min(t, a.propellant_pools.get(prop, 0.0) / p_mdot)
+            else:
+                t = a.liquid_fuel_t / liq_mdot
         for s, md in zip(a.srbs, srb_mdots):
             if md > 0.0:
                 t = min(t, s.fuel_t / md)
@@ -331,9 +381,18 @@ class Vehicle:
         a = self.active
         if a is None:
             return
-        a.liquid_fuel_t = max(0.0, a.liquid_fuel_t - liq_mdot * dt)
-        if a.liquid_fuel_t <= _EPS_FUEL_T:
-            a.liquid_fuel_t = 0.0
+        if liq_mdot > 0.0:
+            if self._last_pool_mdots and abs(sum(self._last_pool_mdots.values()) - liq_mdot) < 1e-6:
+                for prop, p_mdot in self._last_pool_mdots.items():
+                    rem = max(0.0, a.propellant_pools.get(prop, 0.0) - p_mdot * dt)
+                    a.propellant_pools[prop] = 0.0 if rem <= _EPS_FUEL_T else rem
+            else:
+                # Fallback if called directly without a prior propulsion() call
+                rem_total = max(0.0, a.liquid_fuel_t - liq_mdot * dt)
+                scale = (rem_total / a.liquid_fuel_t) if a.liquid_fuel_t > _EPS_FUEL_T else 0.0
+                for prop in list(a.propellant_pools):
+                    val = a.propellant_pools[prop] * scale
+                    a.propellant_pools[prop] = 0.0 if val <= _EPS_FUEL_T else val
         for s, md in zip(a.srbs, srb_mdots):
             s.fuel_t = max(0.0, s.fuel_t - md * dt)
             if s.fuel_t <= _EPS_FUEL_T:
@@ -376,7 +435,7 @@ class Vehicle:
         """Drag cubes of the attached axial stack, top-down (engines shrouded if not last)."""
         axial = [item for s in self.attached for item in s.axial]
         cubes = []
-        for i, (token, mass) in enumerate(axial):
+        for i, (token, _mass) in enumerate(axial):
             if token in PAYLOAD_CATALOG:  # its command part; ballast tanks follow as tanks
                 cubes.append(PAYLOAD_CORE_CUBES[payload_build(PAYLOAD_CATALOG[token].m_wet).core])
             elif token in KSP_DRAG_CUBES_SHROUDED and (
@@ -393,7 +452,7 @@ class Vehicle:
         Stack occlusion follows KSP: only the top part's top face and the bottom part's bottom face
         meet the flow head-on, plus the exposed ring wherever a wider part sits under a narrower
         one (e.g. a 2.5 m tank below a 1.25 m stage) or vice versa. Every part's side faces are
-        exposed; radial SRBs, side-by-side parts and fins add their whole cubes.
+        exposed; radial parts add their whole cubes, while fins act as lifting surfaces.
         """
         key = len(self.attached)
         if key == self._aero_key:
@@ -422,24 +481,26 @@ class Vehicle:
             [SIM_PARAMS["DEFAULT_STACK_AREA_M2"]] + [max(c.top[0], c.bottom[0]) for c in cubes]
         )
         frontal = core
-        # KSP body lift: every stack part except the payload pod (Mk1 pod: lift only while its
-        # bottom node is free) and parachutes (bodyLiftMultiplier = 0); radial parts are partly
-        # occluded by the core. Fins are lifting surfaces instead (no drag cube in KSP either).
+        # KSP body lift: every stack part except payload pod, unattached-only pods and parachutes
+        # (body_lift_mult == 0); radial parts are partly occluded by the core. Fins are lifting
+        # surfaces instead (no drag cube in KSP either).
         axial = [token for s in self.attached for token, _ in s.axial]
         body_lift = SIM_PARAMS["BODY_LIFT_AREA_PER_SIDE"] * sum(
-            sum(a for a, _ in cube.sides) / 4.0
+            KSP_PARTS_CATALOG[token].body_lift_mult * sum(a for a, _ in cube.sides) / 4.0
             for token, cube in zip(axial, cubes, strict=True)
-            if token not in PAYLOAD_CATALOG and token not in _NO_BODY_LIFT
+            if token not in PAYLOAD_CATALOG
         )
-        fins = 0
+        fins = 0.0
         for s in self.attached:
             for token, count in s.radial:
-                if token in _LIFTING_SURFACES:
-                    fins += count
+                spec = KSP_PARTS_CATALOG[token]
+                if spec.category == "aero_fin":
+                    fins += count * (spec.fin_lift_coeff / _FIN_DEFLECTION_REF)
                     continue
                 cube = KSP_DRAG_CUBES[token]
                 body_lift += (
                     SIM_PARAMS["BODY_LIFT_AREA_PER_RADIAL_SIDE"]
+                    * spec.body_lift_mult
                     * count
                     * sum(a for a, _ in cube.sides)
                     / 4.0
@@ -453,6 +514,9 @@ class Vehicle:
         self._fins = fins
         self._core_radius = math.sqrt(core / math.pi)
         self._wheels = sum(s.n_reaction_wheels for s in self.attached)
+        self._wheel_torque_knm = sum(s.wheel_torque_knm for s in self.attached)
+        self._passive_torque_knm = sum(s.payload_torque_knm for s in self.attached)
+        self._ctrl_fin_dlc = sum(s.ctrl_fin_dlc for s in self.attached)
         self._unpaired_fins = sum(s.unpaired_fins for s in self.attached)
         self._drag_tables = (face_sum_table(tip), face_sum_table(tail), face_sum_table(side))
         self._aero_key = key
@@ -461,8 +525,8 @@ class Vehicle:
         self._refresh_aero()
         return self._frontal
 
-    def lift_geometry(self) -> tuple[float, int]:
-        """(KSP body-lift area m^2, number of attached fins) for aero.lift_coefficients."""
+    def lift_geometry(self) -> tuple[float, float]:
+        """(KSP body-lift area m^2, effective fin count scaled to Basic Fin) for lift_coefficients."""
         self._refresh_aero()
         return self._body_lift_area, self._fins
 
@@ -481,7 +545,7 @@ class Vehicle:
         return bool(self.attached) and self.attached[-1].sym_fins >= 3
 
     def unpaired_fin_count(self) -> int:
-        """Fins without a mirror partner (a lone FINS_BASIC): their lift rolls the rocket."""
+        """Fins without a mirror partner (a lone fin): their lift rolls the rocket."""
         self._refresh_aero()
         return self._unpaired_fins
 
@@ -495,53 +559,86 @@ class Vehicle:
         return self._wheels
 
     def gimbal_side_force_kN(self, p_atm: float, throttle: float) -> float:
-        """Max lateral control force from gimballed, burning liquid engines, kN."""
+        """Max lateral control force from gimballed burning engines (liquid and SRB), kN."""
         a = self.active
-        if a is None or not a.liquid_can_fire or throttle <= 0.0:
+        if a is None:
             return 0.0
-        return sum(
-            e.thrust(p_atm, throttle) * math.sin(math.radians(e.spec.gimbal_deg))
-            for e in a.liquid_engines
+        force = 0.0
+        if a.liquid_can_fire and throttle > 0.0:
+            for e in a.liquid_engines:
+                if e.spec.gimbal_deg > 0.0 and a.propellant_pools.get(e.propellant, 0.0) > _EPS_FUEL_T:
+                    force += e.thrust(p_atm, throttle) * math.sin(math.radians(e.spec.gimbal_deg))
+        for s in a.srbs:
+            if s.fuel_t > _EPS_FUEL_T and s.group.spec.gimbal_deg > 0.0:
+                force += s.group.thrust(p_atm, 1.0) * math.sin(math.radians(s.group.spec.gimbal_deg))
+        return force
+
+    def aero_control_side_force_kN(self, q: float, mach: float) -> float:
+        """Max lateral control force from controllable fins (AV-R8, Delta-Deluxe, Tail Fin), kN."""
+        self._refresh_aero()
+        if q <= 0.0 or self._ctrl_fin_dlc <= 0.0:
+            return 0.0
+        return (
+            0.5
+            * self._ctrl_fin_dlc
+            * q
+            * _CTRL_FIN_LIFT_FACTOR
+            * lift_mach_factors(mach)[1]
         )
 
-    def control_side_force_kN(self, p_atm: float, throttle: float) -> float:
+    def control_side_force_kN(
+        self, p_atm: float, throttle: float, *, q: float = 0.0, mach: float = 0.0
+    ) -> float:
         """Force-equivalent authority resisting aerodynamic overturning, kN.
 
-        Gimbal side force + REACTION_WHEEL torque + the payload command part's built-in wheel
-        (Mk1 pod 5 kN*m, RC-001S probe 0.5 kN*m, as in KSP), torques converted to side force over
-        CONTROL_LEVER_M. The built-in wheel helps hold against aero moments, but never steers
-        (see `has_pitch_authority`; KSPSIM_RELIANT confirms it in the game).
+        Gimbal side force + controllable fins + reaction wheels + built-in pod/probe wheels,
+        torques converted to side force over CONTROL_LEVER_M.
         """
-        torque = self.reaction_wheels() * SIM_PARAMS["REACTION_WHEEL_TORQUE_KNM"] + sum(
-            s.payload_torque_knm for s in self.attached
+        self._refresh_aero()
+        torque = self._wheel_torque_knm + self._passive_torque_knm
+        return (
+            self.gimbal_side_force_kN(p_atm, throttle)
+            + self.aero_control_side_force_kN(q, mach)
+            + torque / SIM_PARAMS["CONTROL_LEVER_M"]
         )
-        return self.gimbal_side_force_kN(p_atm, throttle) + torque / SIM_PARAMS["CONTROL_LEVER_M"]
 
-    def has_pitch_authority(self, p_atm: float, throttle: float) -> bool:
-        return self.reaction_wheels() > 0 or self.gimbal_side_force_kN(p_atm, throttle) > 0.0
+    def has_pitch_authority(
+        self, p_atm: float, throttle: float, *, q: float = 0.0, mach: float = 0.0
+    ) -> bool:
+        self._refresh_aero()
+        return (
+            self._wheel_torque_knm > 0.0
+            or self.gimbal_side_force_kN(p_atm, throttle) > 0.0
+            or (q > 0.0 and self._ctrl_fin_dlc > 0.0)
+        )
 
     def roll_authority_dps2(self, p_atm: float, throttle: float) -> float:
-        """Max roll acceleration from reaction wheels and differential gimbal, deg/s^2.
-
-        Wheels: REACTION_WHEEL parts and the payload command part's built-in wheel (KSP's SAS
-        uses every wheel on roll). A single gimballed engine on the centreline cannot produce
-        roll torque (as in KSP); two or more engines in one group can, through differential
-        gimbal.
-        """
+        """Max roll acceleration from reaction wheels and differential gimbal, deg/s^2."""
+        self._refresh_aero()
         r = self.core_radius_m()
         inertia = self.roll_inertia_kgm2()
-        torque_nm = 1000.0 * (
-            self.reaction_wheels() * SIM_PARAMS["REACTION_WHEEL_TORQUE_KNM"]
-            + sum(s.payload_torque_knm for s in self.attached)
-        )
+        torque_nm = 1000.0 * (self._wheel_torque_knm + self._passive_torque_knm)
         a = self.active
-        if a is not None and a.liquid_can_fire and throttle > 0.0:
-            for e in a.liquid_engines:
-                if e.count >= 2 and e.spec.gimbal_deg > 0.0:
+        if a is not None:
+            if a.liquid_can_fire and throttle > 0.0:
+                for e in a.liquid_engines:
+                    if (
+                        e.count >= 2
+                        and e.spec.gimbal_deg > 0.0
+                        and a.propellant_pools.get(e.propellant, 0.0) > _EPS_FUEL_T
+                    ):
+                        side_n = (
+                            e.thrust(p_atm, throttle)
+                            * 1000.0
+                            * math.sin(math.radians(e.spec.gimbal_deg))
+                        )
+                        torque_nm += side_n * r
+            for s in a.srbs:
+                if s.fuel_t > _EPS_FUEL_T and s.group.count >= 2 and s.group.spec.gimbal_deg > 0.0:
                     side_n = (
-                        e.thrust(p_atm, throttle)
+                        s.group.thrust(p_atm, 1.0)
                         * 1000.0
-                        * math.sin(math.radians(e.spec.gimbal_deg))
+                        * math.sin(math.radians(s.group.spec.gimbal_deg))
                     )
                     torque_nm += side_n * r
         return math.degrees(torque_nm / inertia) if inertia > 0.0 else 0.0
@@ -555,17 +652,22 @@ class Vehicle:
         dv = 0.0
         for idx in range(self.active_idx, -1, -1):
             s = self.stages[idx]
-            usable_liq = s.liquid_fuel_t if s.liquid_engines else 0.0
+            active_liq = [e for e in s.liquid_engines if s.propellant_pools.get(e.propellant, 0.0) > 0.0]
+            usable_liq = sum(
+                s.propellant_pools.get(prop, 0.0)
+                for prop in {e.propellant for e in active_liq}
+            )
             impulse = 0.0
             fuel = 0.0
-            if usable_liq > 0.0:
-                flow = sum(e.mdot_max for e in s.liquid_engines)
-                isp = sum(e.mdot_max * e.spec.isp_vac for e in s.liquid_engines) / flow
+            if usable_liq > 0.0 and active_liq:
+                flow = sum(e.mdot_max for e in active_liq)
+                isp = sum(e.mdot_max * e.spec.isp_vac for e in active_liq) / flow
                 impulse += usable_liq * isp
                 fuel += usable_liq
             for srb in s.srbs:
-                impulse += srb.fuel_t * srb.group.spec.isp_vac
-                fuel += srb.fuel_t
+                if srb.fuel_t > 0.0:
+                    impulse += srb.fuel_t * srb.group.spec.isp_vac
+                    fuel += srb.fuel_t
             if fuel > 0.0 and m - fuel > 0.0:
                 dv += (impulse / fuel) * G0 * math.log(m / (m - fuel))
             m -= fuel

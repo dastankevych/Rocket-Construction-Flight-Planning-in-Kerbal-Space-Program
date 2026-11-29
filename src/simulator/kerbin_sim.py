@@ -46,7 +46,7 @@ from simulator.aero import (
     pseudo_reynolds_multiplier,
 )
 from simulator.atmosphere import KerbinAir, kerbin_air
-from simulator.constants import KERBIN_CONSTANTS, KSC_LAUNCH_SITE, SIM_PARAMS
+from simulator.constants import KERBIN_CONSTANTS, KSC_LAUNCH_SITE, KSP_LIFT_GLOBALS, SIM_PARAMS
 from simulator.mission import (
     DesignError,
     FlightPlan,
@@ -272,12 +272,12 @@ class _Flight:
         # spans the vertical plane through a, so its normal is horizontal at a + 90 deg; it then
         # turns with the rocket (_set_att, no roll: the game's autopilot holds roll steady).
         _up, east, north = local_frame(self.r)
-        self.lone_fins: list[tuple[object, Vec3]] = []
+        self.lone_fins: list[tuple[object, Any, Vec3]] = []
         for stage in vehicle.stages:
-            for az in stage.lone_fin_azimuths:
+            for spec, az in stage.lone_fin_specs:
                 a = math.radians(az + 90.0)
                 normal = v_add(v_scale(north, math.cos(a)), v_scale(east, math.sin(a)))
-                self.lone_fins.append((stage, normal))
+                self.lone_fins.append((stage, spec, normal))
         self.events: list[FlightEvent] = []
         self.telemetry: list[TelemetrySample] = []
         self.next_sample_t = 0.0
@@ -342,7 +342,7 @@ class _Flight:
     def _set_att(self, new: Vec3) -> None:
         """Point the rocket at `new`; body-fixed vectors (lone fin normals) turn along."""
         if self.lone_fins:
-            self.lone_fins = [(s, transport(n, self.att, new)) for s, n in self.lone_fins]
+            self.lone_fins = [(s, spec, transport(n, self.att, new)) for s, spec, n in self.lone_fins]
         self.att = new
 
     def event(self, kind: str, message: str) -> None:
@@ -449,8 +449,8 @@ class _Flight:
         never gets past 0.1 deg instead of tumbling.
         """
         aoa = angle_between_deg(self.att, vs)
-        cap = self.veh.control_side_force_kN(p_atm, u)
         mach = speed / sound
+        cap = self.veh.control_side_force_kN(p_atm, u, q=q, mach=mach)
         if aoa <= 0.0 or self._trim_needed_kn(aoa, q, mach) <= cap:
             return
         lo, hi = 0.0, aoa
@@ -495,14 +495,16 @@ class _Flight:
             if alt < ATM_HEIGHT and vup > 0.0:
                 # Land a long step just past the atmosphere edge: guidance hands over there.
                 h = min(h, max(self.dt, (ATM_HEIGHT - alt) / vup + 1e-3))
-        authority = veh.has_pitch_authority(p_atm, throttle)
+        in_air = alt < ATM_HEIGHT
+        mach = speed / sound if in_air and speed > 0.0 else 0.0
+        q_air = q if in_air else 0.0
+        authority = veh.has_pitch_authority(p_atm, throttle, q=q_air, mach=mach)
         stable = veh.has_stable_fins()
 
         # --- attitude: rate-limited slew. Gimbal/REACTION_WHEEL give steering authority. Without
         # them the pod/probe core's weak built-in wheel only drifts the nose slowly (enough to hold
         # prograde while coasting, never enough for a pitch kick); finned stacks weathervane.
         max_turn = math.radians(SIM_PARAMS["SLEW_RATE_DPS"]) * h
-        in_air = alt < ATM_HEIGHT
         if cmd is not None:
             if kick_phase and not authority:
                 raise _Abort(
@@ -549,7 +551,7 @@ class _Flight:
                 # diverges and tumbles. KSPSIM_NOFINS / KSPSIM_FINS2 hold their 14-deg kick at
                 # ~10 kPa on the Swivel's gimbal in the game and reach orbit.
                 need = self._body_trim_kn(aoa, q, speed / sound)
-                control = veh.control_side_force_kN(p_atm, throttle)
+                control = veh.control_side_force_kN(p_atm, throttle, q=q, mach=speed / sound)
                 if need > control:
                     raise _Abort(
                         "ERR_AERO_FLIP",
@@ -562,18 +564,21 @@ class _Flight:
         # fin lies edge-on downwind, where it stops: a one-off roll, not a spin. In KSP,
         # KSPSIM_FIN1_HARD (fin edge-on to an east kick) never rolls; KSPSIM_FIN1_POLAR (fin flat
         # to a north kick) rolls up to 52 deg/s for ~1 s, turns ~90 deg and settles.
-        unpaired = sum(1 for s, _ in self.lone_fins if s in veh.attached)
+        unpaired = sum(1 for s, _, _ in self.lone_fins if s in veh.attached)
         if unpaired or self.roll_rate != 0.0:
             aero_dps2 = 0.0
             if unpaired and q > 0.0 and speed > 1.0:
-                lever = veh.core_radius_m() + SIM_PARAMS["FIN_COL_OUT_M"]
+                r_core = veh.core_radius_m()
                 flm = lift_mach_factors(speed / sound)[1]
+                ref_dlc = KSP_LIFT_GLOBALS["FIN_DEFLECTION_LIFT_COEFF"]
                 torque_knm = 0.0
-                for stage, normal in self.lone_fins:
+                for stage, spec, normal in self.lone_fins:
                     cross = -v_dot(vs, normal) / speed  # airflow across the fin (sin of its AoA)
                     if stage in veh.attached and abs(cross) > 1e-6:
                         fin_aoa = math.degrees(math.asin(min(1.0, abs(cross))))
-                        _, one_fin_k, _ = lift_coefficients(fin_aoa, 0.0, 2)  # one fin facing it
+                        scale = spec.fin_lift_coeff / ref_dlc
+                        _, one_fin_k, _ = lift_coefficients(fin_aoa, 0.0, 2.0 * scale)
+                        lever = r_core + (spec.fin_col_out_m or SIM_PARAMS["FIN_COL_OUT_M"])
                         # force along the normal, downstream; at radius (att x normal): torque
                         # about the nose = -lever * force * sign(cross)
                         torque_knm -= math.copysign(q * one_fin_k * flm * lever, cross)
@@ -586,8 +591,8 @@ class _Flight:
             if self.lone_fins and turn != 0.0:
                 c, s_ = math.cos(turn), math.sin(turn)
                 self.lone_fins = [
-                    (st, v_add(v_scale(n, c), v_scale(v_cross(self.att, n), s_)))
-                    for st, n in self.lone_fins
+                    (st, spec, v_add(v_scale(n, c), v_scale(v_cross(self.att, n), s_)))
+                    for st, spec, n in self.lone_fins
                 ]
             if abs(self.roll_rate) > SIM_PARAMS["ROLL_SPIN_LIMIT_DPS"]:
                 self.spin_since = self.t if self.spin_since is None else self.spin_since

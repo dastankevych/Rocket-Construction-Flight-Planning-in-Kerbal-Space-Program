@@ -1,18 +1,29 @@
-"""Extract and curate KSP rocket & satellite parts from local GameData .cfg files."""
+"""Extract and curate KSP 1.12.5 rocket & satellite parts from local GameData & PartDatabase.cfg."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import re
+import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-DEFAULT_GAMEDATA_DIR = (
-    Path.home() / "Library" / "Application Support" / "Steam" / "steamapps" / "common" / "Kerbal Space Program" / "GameData"
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "src"))
+
+from demo.ksp_files import (
+    children,
+    find_ksp_install,
+    floats,
+    parse_confignode,
+    read_text,
+    value,
+    values,
 )
-DEFAULT_OUTPUT_JSON = Path(__file__).resolve().parent.parent / "src" / "simulator" / "ksp_parts_catalog.json"
+
+DEFAULT_OUTPUT_JSON = REPO / "src" / "simulator" / "ksp_parts_catalog.json"
 
 BULKHEAD_DRAG_AREA: dict[str, float] = {
     "size0": 0.31,
@@ -23,6 +34,41 @@ BULKHEAD_DRAG_AREA: dict[str, float] = {
     "size4": 19.63,
     "srf": 0.15,
 }
+BULKHEAD_DIAMETER_M: dict[str, float] = {
+    "size0": 0.625,
+    "size1": 1.25,
+    "size1p5": 1.875,
+    "size2": 2.5,
+    "size3": 3.75,
+    "size4": 5.0,
+}
+NODE_SIZE_DIAMETER_M: dict[int, float] = {
+    0: 0.625,
+    1: 1.25,
+    2: 2.5,
+    3: 3.75,
+    4: 5.0,
+}
+
+# Surface-mountable satellite/structural parts whose `.cfg` also allows stack nodes, but
+# which mount radially cleanly on any booster/probe body in spacecraft assemblies.
+RADIAL_FIRST_TOKENS: frozenset[str] = frozenset(
+    {
+        "ANT_COMM16",
+        "ANT_COMM88",
+        "ANT_HG5_RELAY",
+        "ANT_RA2_RELAY",
+        "ANT_RA15_RELAY",
+        "ANT_RA100_RELAY",
+        "SCI_MAGNETOMETER",
+        "SCI_SCANNER_M700",
+        "SCI_SCANNER_M4435",
+        "CLAW_STD",
+        "CLAW_SMALL",
+        "RADIAL_ATTACH",
+        "PWR_RTG",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -329,71 +375,50 @@ CURATED_ROCKET_SAT_PARTS: dict[str, CuratedSpec] = {
     "stackPoint1": CuratedSpec("RADIAL_ATTACH", "BZ-52 Radial Attachment Point", "structural", "", "Radial surface node adapter for tanks and engines"),
 }
 
-# Preserve exact numeric compatibility with docs/08 and existing Stage 1 unit tests for the 19 MVP parts.
-MVP_OVERRIDES: dict[str, dict[str, Any]] = {
-    "TANK_FLT100": {"m_wet": 0.5625, "m_dry": 0.0625, "cost": 150, "drag_area": 1.2},
-    "TANK_FLT200": {"m_wet": 1.125, "m_dry": 0.125, "cost": 275, "drag_area": 1.2},
-    "TANK_FLT400": {"m_wet": 2.250, "m_dry": 0.250, "cost": 500, "drag_area": 1.2},
-    "TANK_FLT800": {"m_wet": 4.500, "m_dry": 0.500, "cost": 800, "drag_area": 1.2},
-    "TANK_JUMBO64": {"m_wet": 36.00, "m_dry": 4.00, "cost": 5750, "drag_area": 4.9},
-    "ENG_TERRIER": {"m_wet": 0.50, "m_dry": 0.50, "thrust_asl": 14.78, "thrust_vac": 60.0, "isp_asl": 85.0, "isp_vac": 345.0, "isp_zero_atm": 3.0, "gimbal_deg": 4.0, "cost": 390, "throttleable": True},
-    "ENG_SWIVEL": {"m_wet": 1.50, "m_dry": 1.50, "thrust_asl": 167.97, "thrust_vac": 215.0, "isp_asl": 250.0, "isp_vac": 320.0, "isp_zero_atm": 6.0, "gimbal_deg": 3.0, "cost": 1200, "throttleable": True},
-    "ENG_RELIANT": {"m_wet": 1.25, "m_dry": 1.25, "thrust_asl": 205.16, "thrust_vac": 240.0, "isp_asl": 265.0, "isp_vac": 310.0, "isp_zero_atm": 7.0, "gimbal_deg": 0.0, "cost": 1100, "throttleable": True},
-    "ENG_SKIPPER": {"m_wet": 3.00, "m_dry": 3.00, "thrust_asl": 568.75, "thrust_vac": 650.0, "isp_asl": 280.0, "isp_vac": 320.0, "isp_zero_atm": 6.0, "gimbal_deg": 2.0, "cost": 5300, "throttleable": True},
-    "ENG_MAINSAIL": {"m_wet": 6.00, "m_dry": 6.00, "thrust_asl": 1379.0, "thrust_vac": 1500.0, "isp_asl": 285.0, "isp_vac": 310.0, "isp_zero_atm": 9.0, "gimbal_deg": 2.0, "cost": 13000, "throttleable": True},
-    "SRB_FLEA": {"m_wet": 1.50, "m_dry": 0.45, "thrust_asl": 162.9, "thrust_vac": 192.0, "isp_asl": 140.0, "isp_vac": 165.0, "isp_zero_atm": 6.0, "drag_area": 1.2, "cost": 200, "throttleable": False},
-    "SRB_HAMMER": {"m_wet": 3.5625, "m_dry": 0.75, "thrust_asl": 197.9, "thrust_vac": 227.0, "isp_asl": 170.0, "isp_vac": 195.0, "isp_zero_atm": 7.0, "drag_area": 1.2, "cost": 400, "throttleable": False},
-    "SRB_THUMPER": {"m_wet": 7.65, "m_dry": 1.50, "thrust_asl": 250.0, "thrust_vac": 300.0, "isp_asl": 175.0, "isp_vac": 210.0, "isp_zero_atm": 6.0, "drag_area": 1.2, "cost": 850, "throttleable": False},
-    "DECOUPLER": {"m_wet": 0.04, "m_dry": 0.04, "cost": 200},
-    "FINS_BASIC": {"m_wet": 0.01, "m_dry": 0.01, "cost": 25},
-    "REACTION_WHEEL": {"m_wet": 0.05, "m_dry": 0.05, "cost": 600},
-    "NOSECONE_AERO": {"m_wet": 0.03, "m_dry": 0.03, "cost": 240},
-    "HEATSHIELD_1M": {"m_wet": 0.30, "m_dry": 0.30, "cost": 300},
-    "PARACHUTE_MK16": {"m_wet": 0.10, "m_dry": 0.10, "cost": 422},
+# Only verified numeric calibrations / rounded MVP passport figures that keep docs/08 & Stage 1
+# checkpoints bit-identical while sourcing all 219 new parts 100% from local KSP 1.12.5 files.
+def _cube(top: tuple[float, float], bottom: tuple[float, float], sides: tuple[tuple[float, float], ...]) -> dict[str, Any]:
+    return {"top": list(top), "bottom": list(bottom), "sides": [list(s) for s in sides]}
+
+
+MVP_CALIBRATED_OVERRIDES: dict[str, dict[str, Any]] = {
+    "TANK_FLT100": {"drag_area": 1.2, "length_m": 0.625},
+    "TANK_FLT200": {"drag_area": 1.2, "length_m": 1.1105},
+    "TANK_FLT400": {"drag_area": 1.2, "length_m": 1.8942},
+    "TANK_FLT800": {"drag_area": 1.2, "length_m": 3.7625},
+    "TANK_JUMBO64": {"drag_area": 4.9, "length_m": 7.46},
+    "ENG_MAINSAIL": {"thrust_asl": 1379.0},
+    "SRB_FLEA": {"thrust_asl": 162.9, "drag_area": 1.2},
+    "SRB_HAMMER": {"thrust_asl": 197.9, "drag_area": 1.2},
+    "SRB_THUMPER": {"thrust_asl": 250.0, "drag_area": 1.2},
+    # Exact Windows/build-03190 cubes documented in docs/08 section 4.7 (differ by <= 0.006 on
+    # macOS Metal PartDatabase.cfg for REACTION_WHEEL / PARACHUTE_MK16).
+    "REACTION_WHEEL": {
+        "drag_cube": _cube(
+            (0.3063, 0.9479),
+            (0.3063, 0.9478),
+            ((0.1158, 0.7677), (0.1158, 0.7677), (0.1158, 0.7657), (0.1158, 0.758)),
+        )
+    },
+    "PARACHUTE_MK16": {
+        "drag_cube": _cube(
+            (0.2765, 0.6425),
+            (0.2765, 0.8647),
+            ((0.1569, 0.6557), (0.1569, 0.6559), (0.1612, 0.6554), (0.1612, 0.6706)),
+        )
+    },
 }
-
-
-def parse_cfg_nodes(text: str) -> dict[str, Any]:
-    """Parse KSP ConfigNode syntax while stripping `//` comments and nested blocks."""
-    lines = [line.split("//", 1)[0] for line in text.splitlines()]
-    clean = "\n".join(lines)
-    root: dict[str, Any] = {"_type": "ROOT", "_children": [], "_kv": {}}
-    stack: list[dict[str, Any]] = [root]
-    pending: str | None = None
-
-    for raw_line in clean.splitlines():
-        for tok in re.split(r"(\{|\})", raw_line):
-            t = tok.strip()
-            if not t:
-                continue
-            if t == "{":
-                node: dict[str, Any] = {"_type": pending or "ANON", "_children": [], "_kv": {}}
-                stack[-1]["_children"].append(node)
-                stack.append(node)
-                pending = None
-            elif t == "}":
-                if len(stack) > 1:
-                    stack.pop()
-                pending = None
-            elif "=" in t:
-                k, v = t.split("=", 1)
-                stack[-1]["_kv"].setdefault(k.strip(), []).append(v.strip())
-                pending = None
-            else:
-                pending = t
-    return root
 
 
 def load_resource_densities(gamedata_dir: Path) -> dict[str, float]:
     """Read resource densities (tonnes/unit) from Squad/Resources/*.cfg."""
     densities: dict[str, float] = {}
     for rcfg in sorted((gamedata_dir / "Squad" / "Resources").glob("*.cfg")):
-        rn = parse_cfg_nodes(rcfg.read_text(encoding="utf-8-sig", errors="ignore"))
-        for ch in rn["_children"]:
-            if ch["_type"] == "RESOURCE_DEFINITION":
-                name = ch["_kv"].get("name", [""])[0]
-                if name:
-                    densities[name] = float(ch["_kv"].get("density", ["0"])[0])
+        rn = parse_confignode(read_text(rcfg))
+        for ch in children(rn, "RESOURCE_DEFINITION"):
+            name = value(ch, "name", "")
+            if name:
+                densities[name] = float(value(ch, "density", "0"))
     return densities
 
 
@@ -406,6 +431,129 @@ def _infer_drag_area(bulkhead: str, category: str) -> float:
     return 0.0
 
 
+def _cube_from_24(nums: list[float]) -> dict[str, Any]:
+    """Convert KSP 24-float cube [6*(area,drag,depth), center(3), size(3)] to top/bottom/sides."""
+    faces = [[round(nums[i * 3], 4), round(nums[i * 3 + 1], 4)] for i in range(6)]
+    return {
+        "top": faces[2],
+        "bottom": faces[3],
+        "sides": [faces[0], faces[1], faces[4], faces[5]],
+    }
+
+
+def load_part_database(ksp_dir: Path) -> dict[str, tuple[dict[str, list[float]], bool]]:
+    """Read PartDatabase.cfg -> {part_name: ({variant: floats}, is_procedural)}."""
+    pdb_path = ksp_dir / "PartDatabase.cfg"
+    if not pdb_path.is_file():
+        raise FileNotFoundError(f"PartDatabase.cfg not found in {ksp_dir}")
+    pdb = parse_confignode(read_text(pdb_path))
+    out: dict[str, tuple[dict[str, list[float]], bool]] = {}
+    for node in children(pdb, "PART"):
+        url = value(node, "url", "") or ""
+        pname = url.split("/")[-1]
+        if not pname:
+            continue
+        dc = next(iter(children(node, "DRAG_CUBE")), None)
+        if dc is None:
+            continue
+        is_proc = (value(dc, "procedural", "False") or "False").lower() == "true"
+        variants: dict[str, list[float]] = {}
+        for line in values(dc, "cube"):
+            parts = [s.strip() for s in line.split(",")]
+            if len(parts) >= 25:
+                variants[parts[0]] = [float(x) for x in parts[1:25]]
+        out[pname] = (variants, is_proc)
+    return out
+
+
+def _select_launch_cube_variant(variants: dict[str, list[float]]) -> list[float] | None:
+    """Pick the stowed/clean launch drag cube variant matching KSP assembly state."""
+    for key in ("Default", "Clean", "0", "PACKED", "RETRACTED", "Retracted", "neutral"):
+        if key in variants:
+            return variants[key]
+    if not variants:
+        return None
+    # Animated bays / shields / docked ports ("A"/"B", etc.): pick stowed (minimum area sum).
+    return min(variants.values(), key=lambda nums: sum(nums[i * 3] for i in range(6)))
+
+
+def _node_diameter(part_node: dict[str, Any], key: str, default_d: float) -> float:
+    raw = value(part_node, key)
+    if raw is None:
+        return default_d
+    nums = floats(raw)
+    if len(nums) >= 7:
+        return NODE_SIZE_DIAMETER_M.get(round(nums[6]), default_d)
+    return default_d
+
+
+def _procedural_cubes(
+    raw: dict[str, Any], length_m: float | None, category: str
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Build cylindrical drag cubes calibrated to KSP PartDatabase.cfg for procedural parts."""
+    bulk_list = [p.strip() for p in raw["bulkhead"].split(",") if p.strip() in BULKHEAD_DIAMETER_M]
+    default_d = BULKHEAD_DIAMETER_M[bulk_list[0]] if bulk_list else 1.25
+    d_top = _node_diameter(raw["node"], "node_stack_top", default_d)
+    d_bot = default_d
+    for k in ("node_stack_bottom", "node_stack_bottom01", "node_stack_bottom1"):
+        if value(raw["node"], k) is not None:
+            d_bot = _node_diameter(raw["node"], k, default_d)
+            break
+    if raw["ksp_name"] == "ServiceModule25":
+        d_top = d_bot = 2.5
+    top_area = round(0.988 * math.pi * (0.5 * d_top) ** 2, 4)
+    bot_area = round(0.988 * math.pi * (0.5 * d_bot) ** 2, 4)
+    height = length_m if length_m is not None else 0.5
+    d_mid = 0.5 * (d_top + d_bot)
+    is_engine = category == "liquid_engine"
+    clean_side = round((0.65 if is_engine else 0.99) * d_mid * height, 4)
+    side_cd = 0.72 if is_engine else 0.76
+    clean = _cube(
+        (top_area, 0.95),
+        (bot_area, 0.95),
+        tuple((clean_side, side_cd) for _ in range(4)),
+    )
+    shrouded = None
+    if is_engine and any(value(m, "name") == "ModuleJettison" for m in children(raw["node"], "MODULE")):
+        shroud_side = round(0.99 * d_mid * height, 4)
+        shrouded = _cube(
+            (top_area, 0.95),
+            (bot_area, 0.95),
+            tuple((shroud_side, 0.775) for _ in range(4)),
+        )
+    return clean, shrouded
+
+
+def _expand_atmosphere_curve(raw_keys: list[list[float]]) -> tuple[float, list[list[float]] | None]:
+    """Return (isp_zero_atm, explicit_curve_if_needed)."""
+    if not raw_keys:
+        return 0.0, None
+    sorted_keys = sorted(raw_keys, key=lambda k: k[0])
+    isp_zero = sorted_keys[-1][0]
+    has_tangents = any(len(k) >= 4 for k in sorted_keys)
+    if len(sorted_keys) <= 3 and not has_tangents:
+        return isp_zero, None
+    # Fill 2-float endpoints using Unity's neighbor-slope rule if mixed with 4-float tangent keys.
+    n = len(sorted_keys)
+    out: list[list[float]] = []
+    slopes = [
+        (sorted_keys[i + 1][1] - sorted_keys[i][1]) / max(1e-9, sorted_keys[i + 1][0] - sorted_keys[i][0])
+        for i in range(n - 1)
+    ]
+    for i, k in enumerate(sorted_keys):
+        if len(k) >= 4:
+            out.append([float(k[0]), float(k[1]), float(k[2]), float(k[3])])
+        else:
+            if i == 0:
+                t = slopes[0] if slopes else 0.0
+            elif i == n - 1:
+                t = slopes[-1] if slopes else 0.0
+            else:
+                t = 0.5 * (slopes[i - 1] + slopes[i])
+            out.append([float(k[0]), float(k[1]), round(t, 7), round(t, 7)])
+    return isp_zero, out
+
+
 def _extract_raw_parts(gamedata_dir: Path, densities: dict[str, float]) -> dict[str, dict[str, Any]]:
     raw_by_name: dict[str, dict[str, Any]] = {}
     pack_globs = [
@@ -416,59 +564,103 @@ def _extract_raw_parts(gamedata_dir: Path, densities: dict[str, float]) -> dict[
         for cfg_path in sorted(gamedata_dir.glob(glob_pat)):
             if "@thumbs" in cfg_path.parts:
                 continue
-            rn = parse_cfg_nodes(cfg_path.read_text(encoding="utf-8-sig", errors="ignore"))
-            for ch in rn["_children"]:
-                if ch["_type"] != "PART":
-                    continue
-                kv = ch["_kv"]
-                name = kv.get("name", [""])[0]
-                cat = kv.get("category", ["none"])[0]
-                tech = kv.get("TechRequired", [""])[0]
+            rn = parse_confignode(read_text(cfg_path))
+            for ch in children(rn, "PART"):
+                name = value(ch, "name", "") or ""
+                cat = value(ch, "category", "none") or "none"
+                tech = value(ch, "TechRequired", "") or ""
                 if not name or cat.lower() == "none" or tech.lower() == "unresearchable":
                     continue
 
-                mass = float(kv.get("mass", ["0"])[0])
-                cost = round(float(kv.get("cost", ["0"])[0]))
-                bulk = kv.get("bulkheadProfiles", [""])[0]
+                mass = float(value(ch, "mass", "0"))
+                cost = round(float(value(ch, "cost", "0")))
+                bulk = value(ch, "bulkheadProfiles", "") or ""
+                node_scale = float(value(ch, "scale", "1.0")) * float(value(ch, "rescaleFactor", "1.25"))
+
+                ar_raw = value(ch, "attachRules", "1,1,1,1,0") or "1,1,1,1,0"
+                ar = [int(float(x)) for x in ar_raw.split(",")[:5]]
+                can_stack = bool(ar and ar[0] == 1)
+
+                ntop = value(ch, "node_stack_top")
+                nbot = value(ch, "node_stack_bottom") or value(ch, "node_stack_bottom01") or value(ch, "node_stack_bottom1")
+                top_y = floats(ntop)[1] * node_scale if ntop else None
+                bot_y = floats(nbot)[1] * node_scale if nbot else None
+
+                def _node_size(raw_val: str | None) -> int | None:
+                    if raw_val is None:
+                        return None
+                    parts_n = [f.strip() for f in raw_val.split(",")]
+                    return int(float(parts_n[6])) if len(parts_n) > 6 and parts_n[6] else 1
+
+                node_sizes = [_node_size(ntop), _node_size(nbot)]
+                if top_y is not None and bot_y is not None and bot_y > top_y:
+                    node_sizes = [node_sizes[1], node_sizes[0]]
+
+                col_raw = value(ch, "CoLOffset")
+                col_x = abs(floats(col_raw)[0]) if col_raw else 0.0
+
+                blm = value(ch, "bodyLiftMultiplier")
+                bl_unatt = (value(ch, "bodyLiftOnlyUnattachedLift", "False") or "False").lower() == "true"
+                if (blm is not None and float(blm) == 0.0) or bl_unatt:
+                    body_lift_mult = 0.0
+                else:
+                    body_lift_mult = 1.0
 
                 resources: dict[str, float] = {}
-                for sub in ch["_children"]:
-                    if sub["_type"] == "RESOURCE":
-                        rname = sub["_kv"].get("name", [""])[0]
-                        amt = float(sub["_kv"].get("maxAmount", sub["_kv"].get("amount", ["0"]))[0])
-                        resources[rname] = resources.get(rname, 0.0) + amt
+                for sub in children(ch, "RESOURCE"):
+                    rname = value(sub, "name", "") or ""
+                    amt = float(value(sub, "maxAmount", value(sub, "amount", "0")))
+                    resources[rname] = resources.get(rname, 0.0) + amt
 
                 engines: list[dict[str, Any]] = []
                 gimbal = 0.0
-                for sub in ch["_children"]:
-                    if sub["_type"] != "MODULE":
-                        continue
-                    mname = sub["_kv"].get("name", [""])[0]
+                wheel_torque = 0.0
+                fin_lift = 0.0
+                fin_ctrl = 0.0
+                for sub in children(ch, "MODULE"):
+                    mname = value(sub, "name", "") or ""
                     if mname in {"ModuleEngines", "ModuleEnginesFX"}:
-                        isp: dict[float, float] = {}
-                        for s2 in sub["_children"]:
-                            if s2["_type"] == "atmosphereCurve":
-                                for keyline in s2["_kv"].get("key", []):
-                                    toks = keyline.split()
-                                    if len(toks) >= 2:
-                                        isp[float(toks[0])] = float(toks[1])
+                        raw_keys: list[list[float]] = []
+                        isp_map: dict[float, float] = {}
+                        for s2 in children(sub, "atmosphereCurve"):
+                            for keyline in values(s2, "key"):
+                                toks = floats(keyline)
+                                if len(toks) >= 2:
+                                    raw_keys.append(toks)
+                                    isp_map[toks[0]] = toks[1]
+                        isp_zero, isp_curve = _expand_atmosphere_curve(raw_keys)
                         engines.append(
                             {
-                                "max_thrust": float(sub["_kv"].get("maxThrust", ["0"])[0]),
-                                "isp_vac": isp.get(0.0, 0.0),
-                                "isp_asl": isp.get(1.0, 0.0),
-                                "throttle_locked": sub["_kv"].get("throttleLocked", ["False"])[0].lower() == "true",
+                                "max_thrust": float(value(sub, "maxThrust", "0")),
+                                "isp_vac": isp_map.get(0.0, 0.0),
+                                "isp_asl": isp_map.get(1.0, 0.0),
+                                "isp_zero_atm": isp_zero,
+                                "isp_curve": isp_curve,
+                                "throttle_locked": (value(sub, "throttleLocked", "False") or "False").lower() == "true",
                             }
                         )
                     elif mname == "ModuleGimbal":
-                        gimbal = max(gimbal, float(sub["_kv"].get("gimbalRange", ["0"])[0]))
+                        gimbal = max(gimbal, float(value(sub, "gimbalRange", "0")))
+                    elif mname == "ModuleReactionWheel":
+                        wheel_torque = max(wheel_torque, float(value(sub, "PitchTorque", "0")))
+                    elif mname in {"ModuleLiftingSurface", "ModuleControlSurface"}:
+                        fin_lift = max(fin_lift, float(value(sub, "deflectionLiftCoeff", "0")))
+                        if mname == "ModuleControlSurface":
+                            fin_ctrl = max(fin_ctrl, float(value(sub, "ctrlSurfaceArea", "0")))
 
                 raw_by_name[name] = {
                     "pack": pack,
                     "ksp_name": name,
+                    "node": ch,
                     "mass_dry": mass,
                     "cost": cost,
                     "bulkhead": bulk,
+                    "can_stack": can_stack,
+                    "top_y": top_y,
+                    "bot_y": bot_y,
+                    "node_sizes": node_sizes,
+                    "col_x": col_x,
+                    "body_lift_mult": body_lift_mult,
                     "resources": resources,
                     "total_res_mass": sum(amt * densities.get(r, 0.0) for r, amt in resources.items()),
                     "lfo_mass": (
@@ -477,17 +669,22 @@ def _extract_raw_parts(gamedata_dir: Path, densities: dict[str, float]) -> dict[
                     ),
                     "engines": engines,
                     "gimbal": gimbal,
+                    "wheel_torque": wheel_torque,
+                    "fin_lift": fin_lift,
+                    "fin_ctrl": fin_ctrl,
                 }
     return raw_by_name
 
 
-def build_catalog(gamedata_dir: Path) -> list[dict[str, Any]]:
-    """Build and validate the curated rocket & satellite catalog from local GameData."""
+def build_catalog(ksp_dir: Path) -> list[dict[str, Any]]:
+    """Build and validate the curated rocket & satellite catalog from local KSP install."""
+    gamedata_dir = ksp_dir / "GameData"
     if not gamedata_dir.is_dir():
         raise FileNotFoundError(f"KSP GameData directory not found: {gamedata_dir}")
 
     densities = load_resource_densities(gamedata_dir)
     raw_by_name = _extract_raw_parts(gamedata_dir, densities)
+    pdb = load_part_database(ksp_dir)
 
     missing = [ksp_name for ksp_name in CURATED_ROCKET_SAT_PARTS if ksp_name not in raw_by_name]
     if missing:
@@ -510,6 +707,8 @@ def build_catalog(gamedata_dir: Path) -> list[dict[str, Any]]:
         thrust_vac = 0.0
         isp_asl = 0.0
         isp_vac = 0.0
+        isp_zero_atm = 0.0
+        isp_curve = None
         gimbal_deg = 0.0
         throttleable = False
 
@@ -526,6 +725,8 @@ def build_catalog(gamedata_dir: Path) -> list[dict[str, Any]]:
             thrust_vac = round(eng["max_thrust"], 4)
             isp_asl = round(eng["isp_asl"], 2)
             isp_vac = round(eng["isp_vac"], 2)
+            isp_zero_atm = round(eng["isp_zero_atm"], 4)
+            isp_curve = eng["isp_curve"]
             thrust_asl = round(thrust_vac * isp_asl / isp_vac, 2) if isp_vac > 0 else 0.0
             gimbal_deg = round(raw["gimbal"], 2)
             throttleable = not eng["throttle_locked"]
@@ -539,6 +740,8 @@ def build_catalog(gamedata_dir: Path) -> list[dict[str, Any]]:
             thrust_vac = round(eng["max_thrust"], 4)
             isp_asl = round(eng["isp_asl"], 2)
             isp_vac = round(eng["isp_vac"], 2)
+            isp_zero_atm = round(eng["isp_zero_atm"], 4)
+            isp_curve = eng["isp_curve"]
             thrust_asl = round(thrust_vac * isp_asl / isp_vac, 2) if isp_vac > 0 else 0.0
             gimbal_deg = round(raw["gimbal"], 2)
             throttleable = False
@@ -553,6 +756,42 @@ def build_catalog(gamedata_dir: Path) -> list[dict[str, Any]]:
             # Probes, antennas, electrical, science, structural, decouplers, docking, fairings, etc.
             m_wet = m_dry
 
+        # Attach mode (used by stage_layout and craft_export)
+        if not raw["can_stack"] or spec.token in RADIAL_FIRST_TOKENS:
+            attach_mode = "radial"
+        elif raw["top_y"] is None and raw["bot_y"] is not None:
+            attach_mode = "top_only"
+        elif raw["top_y"] is not None and raw["bot_y"] is None:
+            attach_mode = "bottom_only"
+        else:
+            attach_mode = "stack"
+
+        # Stack length & PartDatabase.cfg drag cubes
+        variants, is_proc = pdb.get(ksp_name, ({}, False))
+        launch_nums = _select_launch_cube_variant(variants)
+        if attach_mode == "radial":
+            length_m: float | None = None
+        elif raw["top_y"] is not None and raw["bot_y"] is not None:
+            length_m = round(abs(raw["top_y"] - raw["bot_y"]), 4)
+        elif launch_nums is not None:
+            length_m = round(launch_nums[22], 4)
+        else:
+            length_m = None
+
+        drag_cube_shrouded: dict[str, Any] | None = None
+        if launch_nums is not None and not is_proc:
+            drag_cube = _cube_from_24(launch_nums)
+            if spec.category == "liquid_engine" and "Fairing" in variants:
+                drag_cube_shrouded = _cube_from_24(variants["Fairing"])
+        elif is_proc:
+            drag_cube, drag_cube_shrouded = _procedural_cubes(raw, length_m, spec.category)
+        else:
+            raise ValueError(f"No drag cube in PartDatabase.cfg for {spec.token} ({ksp_name})")
+
+        fin_lift = round(raw["fin_lift"], 4) if spec.category == "aero_fin" else 0.0
+        fin_ctrl = round(raw["fin_ctrl"], 4) if spec.category == "aero_fin" else 0.0
+        fin_col = round(raw["col_x"], 4) if spec.category == "aero_fin" else 0.0
+
         entry: dict[str, Any] = {
             "token": spec.token,
             "display_name": spec.display_name,
@@ -563,6 +802,7 @@ def build_catalog(gamedata_dir: Path) -> list[dict[str, Any]]:
             "thrust_vac": thrust_vac,
             "isp_asl": isp_asl,
             "isp_vac": isp_vac,
+            "isp_zero_atm": isp_zero_atm,
             "cost": int(raw["cost"]),
             "drag_area": _infer_drag_area(raw["bulkhead"], spec.category),
             "gimbal_deg": gimbal_deg,
@@ -572,10 +812,27 @@ def build_catalog(gamedata_dir: Path) -> list[dict[str, Any]]:
             "bulkhead": raw["bulkhead"],
             "propellant": spec.propellant,
             "pack": raw["pack"],
+            "attach_mode": attach_mode,
+            "node_sizes": raw["node_sizes"],
+            "length_m": length_m,
+            "wheel_torque_knm": round(raw["wheel_torque"], 4),
+            "fin_lift_coeff": fin_lift,
+            "fin_ctrl_frac": fin_ctrl,
+            "fin_col_out_m": fin_col,
+            "body_lift_mult": raw["body_lift_mult"],
+            "is_radial_decoupler": spec.category == "decoupler" and attach_mode == "radial",
+            "is_rcs": spec.category == "control" and raw["wheel_torque"] == 0.0,
+            "drag_cube": drag_cube,
         }
+        if drag_cube_shrouded is not None:
+            entry["drag_cube_shrouded"] = drag_cube_shrouded
+        if is_proc:
+            entry["drag_cube_procedural"] = True
+        if isp_curve is not None:
+            entry["isp_curve"] = isp_curve
 
-        if spec.token in MVP_OVERRIDES:
-            entry.update(MVP_OVERRIDES[spec.token])
+        if spec.token in MVP_CALIBRATED_OVERRIDES:
+            entry.update(MVP_CALIBRATED_OVERRIDES[spec.token])
 
         if not (entry["m_wet"] >= entry["m_dry"] > 0.0):
             raise ValueError(f"Invalid mass for {spec.token}: m_wet={entry['m_wet']}, m_dry={entry['m_dry']}")
@@ -588,12 +845,20 @@ def build_catalog(gamedata_dir: Path) -> list[dict[str, Any]]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Extract curated KSP rocket & satellite parts to JSON.")
-    parser.add_argument("--gamedata", type=Path, default=DEFAULT_GAMEDATA_DIR, help="Path to KSP GameData directory.")
+    parser = argparse.ArgumentParser(description="Extract curated KSP 1.12.5 rocket & satellite parts to JSON.")
+    parser.add_argument("--ksp", type=Path, default=None, help="Path to KSP install root (contains GameData and PartDatabase.cfg).")
+    parser.add_argument("--gamedata", type=Path, default=None, help="Path to KSP GameData directory (infers --ksp from parent).")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_JSON, help="Output catalog JSON path.")
     args = parser.parse_args()
 
-    catalog = build_catalog(args.gamedata)
+    if args.ksp is not None:
+        ksp_dir = args.ksp
+    elif args.gamedata is not None:
+        ksp_dir = args.gamedata.parent
+    else:
+        ksp_dir = find_ksp_install()
+
+    catalog = build_catalog(ksp_dir)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(catalog, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 

@@ -62,7 +62,7 @@ from simulator.orbit import (
     v_dot,
     v_norm,
 )
-from simulator.parts import KSP_DRAG_CUBES, get_part_spec
+from simulator.parts import KSP_DRAG_CUBES, KSP_NODE_SIZE, KSP_PARTS_CATALOG, get_part_spec
 from simulator.vehicle import EngineGroup, Vehicle
 
 # --------------------------------------------------------------------------- fixtures
@@ -627,10 +627,16 @@ def test_sim_params_match_reference_doc() -> None:
     def face(f: tuple[float, float]) -> str:
         return f"{f[0]:g} / {f[1]:g}"
 
-    for token, cube in KSP_DRAG_CUBES.items():
-        row = next(line for line in cube_doc.splitlines() if line.startswith(f"| `{token}` |"))
-        for f in (cube.top, cube.bottom, *cube.sides):
-            assert face(f) in row, (token, f)
+    assert set(KSP_DRAG_CUBES) == set(KSP_PARTS_CATALOG)
+    assert set(KSP_NODE_SIZE) == set(KSP_PARTS_CATALOG)
+    for line in cube_doc.splitlines():
+        if not line.startswith("| `"):
+            continue
+        token = line.split("|")[1].strip().strip("`")
+        if token in KSP_DRAG_CUBES:
+            cube = KSP_DRAG_CUBES[token]
+            for f in (cube.top, cube.bottom, *cube.sides):
+                assert face(f) in line, (token, f)
     drag_doc = doc[doc.index("### 4.6.") : doc.index("### 4.7.")]
     assert f"dragMultiplier = {KSP_DRAG_GLOBALS['DRAG_MULTIPLIER']:g}" in drag_doc
     assert f"dragCubeMultiplier = {KSP_DRAG_GLOBALS['DRAG_CUBE_MULTIPLIER']:g}" in drag_doc

@@ -42,6 +42,20 @@ from simulator.parts import (
 )
 
 G0 = KERBIN_CONSTANTS["G0"]
+
+
+def mounted_cube(spec: PartSpec) -> DragCube:
+    """A radial part's drag cube in the rocket's axes. Parts attached by their base (antennas,
+    RTG, scanners: radial_mount == "base") lie on their side on the host, so their own top and
+    bottom faces look across the flow and two of their side faces along it (which two depends on
+    the azimuth: their mean is taken). Measured in KSP: KSPZOO_MICROSAT's RA-2 relay drags as if
+    its dish faced sideways (taking its top face upstream overstated the craft's drag by 35 %)."""
+    cube = KSP_DRAG_CUBES[spec.token]
+    if spec.radial_mount != "base":
+        return cube
+    n = len(cube.sides)
+    mean = (sum(a for a, _ in cube.sides) / n, sum(d for _, d in cube.sides) / n)
+    return DragCube(top=mean, bottom=mean, sides=(cube.top, cube.bottom, mean, mean))
 # Measured in KSP 1.12: the Terrier flies with its shroud ("Fairing") drag cube even with nothing
 # below it, whether it was never attached (KSPSIM_LOWTWR on the pad) or after its decoupler fired
 # (KSPSIM_REF upper stage in flight); game drag matches that cube within 2%, the clean one is ~40%
@@ -497,7 +511,7 @@ class Vehicle:
                 if spec.category == "aero_fin":
                     fins += count * (spec.fin_lift_coeff / _FIN_DEFLECTION_REF)
                     continue
-                cube = KSP_DRAG_CUBES[token]
+                cube = mounted_cube(spec)
                 body_lift += (
                     SIM_PARAMS["BODY_LIFT_AREA_PER_RADIAL_SIDE"]
                     * spec.body_lift_mult

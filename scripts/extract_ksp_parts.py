@@ -391,23 +391,50 @@ MVP_CALIBRATED_OVERRIDES: dict[str, dict[str, Any]] = {
     "SRB_FLEA": {"thrust_asl": 162.9, "drag_area": 1.2},
     "SRB_HAMMER": {"thrust_asl": 197.9, "drag_area": 1.2},
     "SRB_THUMPER": {"thrust_asl": 250.0, "drag_area": 1.2},
-    # Exact Windows/build-03190 cubes documented in docs/08 section 4.7 (differ by <= 0.006 on
-    # macOS Metal PartDatabase.cfg for REACTION_WHEEL / PARACHUTE_MK16).
-    "REACTION_WHEEL": {
-        "drag_cube": _cube(
-            (0.3063, 0.9479),
-            (0.3063, 0.9478),
-            ((0.1158, 0.7677), (0.1158, 0.7677), (0.1158, 0.7657), (0.1158, 0.758)),
-        )
-    },
-    "PARACHUTE_MK16": {
-        "drag_cube": _cube(
-            (0.2765, 0.6425),
-            (0.2765, 0.8647),
-            ((0.1569, 0.6557), (0.1569, 0.6559), (0.1612, 0.6554), (0.1612, 0.6706)),
-        )
-    },
+    # The calibrated drag cubes of the MVP parts come from docs/08 section 4.7
+    # (load_reference_cubes), not from the local PartDatabase.cfg.
 }
+
+
+DOC08 = REPO / "docs" / "08_PARTS_AND_CONSTANTS_REFERENCE.md"
+# Rows of the docs/08 section 4.7 table that stand for a payload command part.
+_DOC08_PAYLOAD_ROWS = {"от 0.8 т": "POD_MK1", "легче 0.8 т": "PROBE_RC001S"}
+
+
+def load_reference_cubes(doc: Path = DOC08) -> dict[str, dict[str, Any]]:
+    """Drag cubes the simulator was calibrated with in KSP (docs/08 section 4.7): the 19 MVP parts,
+    the five engine shrouds and the two payload command parts.
+
+    PartDatabase.cfg is rendered by each game install on its own GPU and shifts in the 4th digit
+    even between launches of one install (FL-T100 0.9103 -> 0.9102), so these cubes are pinned
+    to the table the in-game calibration used instead of being re-read on every extraction.
+    """
+    text = doc.read_text(encoding="utf-8")
+    table = text[text.index("### 4.7.") : text.index("### 4.8.")]
+
+    def face(cell: str) -> list[float]:
+        a, d = (float(x) for x in cell.split("/"))
+        return [a, d]
+
+    out: dict[str, dict[str, Any]] = {}
+    for line in table.splitlines():
+        if not line.startswith("| `"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        label = cells[0]
+        token = label.split("`")[1]
+        if token == "PAYLOAD_*":
+            token = next((t for key, t in _DOC08_PAYLOAD_ROWS.items() if key in label), "")
+            if not token:
+                continue
+        cube = {
+            "top": face(cells[2]),
+            "bottom": face(cells[3]),
+            "sides": [face(c) for c in cells[4].split(";")],
+        }
+        key = "drag_cube_shrouded" if "кожух" in label else "drag_cube"
+        out.setdefault(token, {})[key] = cube
+    return out
 
 
 def load_resource_densities(gamedata_dir: Path) -> dict[str, float]:
@@ -596,6 +623,18 @@ def _extract_raw_parts(gamedata_dir: Path, densities: dict[str, float]) -> dict[
                 if top_y is not None and bot_y is not None and bot_y > top_y:
                     node_sizes = [node_sizes[1], node_sizes[0]]
 
+                # How a surface-attached part sits on its host: by a node on its side (SRBs, radial
+                # tanks: it stands upright, its Y axis along the rocket) or by its base (antennas,
+                # panels: node at its origin with a vertical normal, so it lies on its side and its
+                # Y faces point across the flow).
+                att_raw = value(ch, "node_attach")
+                radial_mount = "upright"
+                if att_raw:
+                    att = floats(att_raw)
+                    offset = math.hypot(att[0], att[2]) * node_scale
+                    if offset < 1e-3 and len(att) >= 6 and abs(att[4]) >= 0.7:
+                        radial_mount = "base"
+
                 col_raw = value(ch, "CoLOffset")
                 col_x = abs(floats(col_raw)[0]) if col_raw else 0.0
 
@@ -660,6 +699,7 @@ def _extract_raw_parts(gamedata_dir: Path, densities: dict[str, float]) -> dict[
                     "bot_y": bot_y,
                     "node_sizes": node_sizes,
                     "col_x": col_x,
+                    "radial_mount": radial_mount,
                     "body_lift_mult": body_lift_mult,
                     "resources": resources,
                     "total_res_mass": sum(amt * densities.get(r, 0.0) for r, amt in resources.items()),
@@ -690,6 +730,7 @@ def build_catalog(ksp_dir: Path) -> list[dict[str, Any]]:
     if missing:
         raise KeyError(f"Curated KSP parts missing from GameData: {missing}")
 
+    reference_cubes = load_reference_cubes()
     seen_tokens: set[str] = set()
     catalog: list[dict[str, Any]] = []
 
@@ -822,6 +863,7 @@ def build_catalog(ksp_dir: Path) -> list[dict[str, Any]]:
             "body_lift_mult": raw["body_lift_mult"],
             "is_radial_decoupler": spec.category == "decoupler" and attach_mode == "radial",
             "is_rcs": spec.category == "control" and raw["wheel_torque"] == 0.0,
+            "radial_mount": raw["radial_mount"] if attach_mode == "radial" else "",
             "drag_cube": drag_cube,
         }
         if drag_cube_shrouded is not None:
@@ -833,6 +875,8 @@ def build_catalog(ksp_dir: Path) -> list[dict[str, Any]]:
 
         if spec.token in MVP_CALIBRATED_OVERRIDES:
             entry.update(MVP_CALIBRATED_OVERRIDES[spec.token])
+        if spec.token in reference_cubes:
+            entry.update(reference_cubes[spec.token])
 
         if not (entry["m_wet"] >= entry["m_dry"] > 0.0):
             raise ValueError(f"Invalid mass for {spec.token}: m_wet={entry['m_wet']}, m_dry={entry['m_dry']}")

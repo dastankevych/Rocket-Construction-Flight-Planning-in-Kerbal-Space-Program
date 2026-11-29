@@ -230,3 +230,78 @@ ZOO: dict[str, tuple[str, dict, dict, dict, str | None]] = {
         None,
     ),
 }  # fmt: skip
+
+
+# Expanded zoo: one rocket per family of the 238-part catalog, each flies to the 80 km orbit in the
+# simulator (tests/test_kerbin_sim.py) and is checked in KSP like ZOO (krpc_calibrate.py zoo/fleet).
+ZOO_EXPANDED: dict[str, tuple[str, dict, dict, dict, str | None]] = {
+    "KSPZOO_MICROSAT": (
+        ("0.625 m microsatellite: OKTO probe, RA-2 relay, two OX-4L panels, 2x Oscar-B + Spark, "
+        "on an FL-T800 + FL-T400 / Swivel booster that reaches the apoapsis itself (in KSP a "
+        "finless satellite released at 8.8 kPa tumbles, docs/09)"),
+        rocket(
+            upper=["PROBE_OKTO", "ANT_RA2_RELAY", "SOLAR_OX4L", "SYM_X2", "TANK_OSCARB",
+                   "TANK_OSCARB", "ENG_SPARK"],
+            booster=["DECOUPLER", "TANK_FLT800", "TANK_FLT400", "ENG_SWIVEL", "FINS_BASIC",
+                     "SYM_X4"],
+        ),
+        plan(),
+        mission(payload_t=0.0),
+        None,
+    ),
+    "KSPZOO_BOBCAT": (
+        "1.875 m Making History: FL-TX1800 + Bobcat booster, FL-TX900 + Cheetah upper stage",
+        rocket(
+            upper=["PAYLOAD_1.0T", "TANK_FLTX900", "ENG_CHEETAH"],
+            booster=["DECOUPLER_1P5M", "TANK_FLTX1800", "ENG_BOBCAT", "FINS_BASIC", "SYM_X4"],
+        ),
+        plan(),
+        mission(payload_t=1.0),
+        None,
+    ),
+    "KSPZOO_TWINBOAR": (
+        ("2.5 m: X200-32 + Twin-Boar (integral tank, bottom-only) with four Delta-Deluxe "
+        "control fins, X200-16 + Poodle upper stage"),
+        rocket(
+            upper=["PAYLOAD_2.0T", "TANK_ROCKOMAX16", "ENG_POODLE"],
+            booster=["DECOUPLER_2M", "TANK_ROCKOMAX32", "ENG_TWINBOAR", "FINS_DELTA", "SYM_X4"],
+        ),
+        plan(),
+        mission(payload_t=2.0),
+        None,
+    ),
+    "KSPZOO_MAMMOTH": (
+        "3.75 m: S3-7200 + Mammoth (bottom-only) with four tail fins, S3-14400 + Rhino upper stage",
+        rocket(
+            upper=["PAYLOAD_5.0T", "TANK_S3_14400", "ENG_RHINO"],
+            booster=["DECOUPLER_3M", "TANK_S3_7200", "ENG_MAMMOTH", "FINS_TAIL", "SYM_X4"],
+        ),
+        plan(),
+        mission(payload_t=5.0),
+        None,
+    ),
+    "KSPZOO_NERV": (
+        ("nuclear upper stage: Mk1 liquid-fuel fuselage + LV-N Nerv (LiquidFuel only) with two "
+        "radiators, on an X200-32 / Skipper booster, 24 deg kick"),
+        rocket(
+            upper=["PAYLOAD_1.0T", "TANK_LF_MK1", "ENG_NERV", "RADIATOR_PANEL_SM", "SYM_X2"],
+            booster=["DECOUPLER", "TANK_ROCKOMAX32", "ENG_SKIPPER", "FINS_BASIC", "SYM_X4"],
+        ),
+        plan(initial_pitch_deg=24),
+        mission(payload_t=1.0),
+        None,
+    ),
+    "KSPZOO_KICKBACK": (
+        ("heavy SRB core: Kickback (no gimbal) steered by four AV-R8 control fins, 1.25 m reaction "
+         "wheel under the payload, X200-16 + Poodle upper stage with four fins (in KSP a finless "
+         "upper stage released at 27 kPa tumbles, docs/09), 20 deg kick"),
+        rocket(
+            upper=["PAYLOAD_2.0T", "REACTION_WHEEL_1M", "TANK_ROCKOMAX16", "ENG_POODLE",
+                   "FINS_BASIC", "SYM_X4"],
+            booster=["DECOUPLER", "SRB_KICKBACK", "FINS_AVR8", "SYM_X4"],
+        ),
+        plan(initial_pitch_deg=20),
+        mission(payload_t=2.0),
+        None,
+    ),
+}  # fmt: skip

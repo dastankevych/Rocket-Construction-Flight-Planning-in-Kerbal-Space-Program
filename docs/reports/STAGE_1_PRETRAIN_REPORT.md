@@ -93,7 +93,7 @@
 2. **Обнаруженный баг `AdamW` (`weight_decay` на паспортах `752..767`):**
    * Хотя backward-hook занулял градиенты по `embed_tokens.weight[:, 752:768]`, decoupled `weight_decay = 0.1` в `AdamW` сжимал эти значения на каждом шаге оптимизатора (за 623 шага — примерно на `1.0%`, что снижало `dV` до `3323.90 m/s`).
    * В сохранённых артефактах `stage1_model.pt` и `latest.pt` точные заводские паспорта восстановлены вызовом `inject_part_passports()`.
-   * **TODO перед Этапом 2:** в [`src/train/pretrain.py`](../../src/train/pretrain.py) (`build_optimizer`) исключить `embed_tokens.weight` из группы с `weight_decay` (или вызывать повторную фиксацию среза `752..767` после каждого `optimizer.step()`).
+   * ~~**TODO перед Этапом 2:** в [`src/train/pretrain.py`](../../src/train/pretrain.py) (`build_optimizer`) исключить `embed_tokens.weight` из группы с `weight_decay`.~~ **Сделано в `0fc3a37`:** `build_optimizer` выносит `embed_tokens.weight` в группу без `weight_decay`, а тест в `tests/test_stage1_model_and_train.py` проверяет, что срез `752..767` не меняется после шагов оптимизатора.
 3. **Качество свободной генерации (из `generation_samples.txt`):**
    * Модель уверенно подхватывает терминологию космонавтики, уравнений движения, `TWR` и `Isp`, однако свободная речь остаётся сырой и склонной к повторам (`equation of the equation`) и остаточной Markdown-разметке из веб-блогов `open_web_math` (`####`, `##### Share on other sites`).
    * Причина: `20.4M` уникальных токенов — это ~10× меньше классической нормы претрейна для 77M-модели.

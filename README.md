@@ -49,6 +49,16 @@
 
 ---
 
+## Статус этапов и чекпоинты (Google Drive)
+
+Поскольку файлы весов (`.pt`) и шарды датасетов (`.bin` / `.jsonl`) исключены через `.gitignore` и не хранятся в GitHub, обученные чекпоинты выкладываются на Google Drive:
+
+* **Этап 1 (Pretrain) — ✅ завершён (`val_loss = 3.8915`, `77.1M` параметров, `238` деталей KSP):**
+  * Подробный отчёт, метрики и TODO перед Этапом 2: [docs/reports/STAGE_1_PRETRAIN_REPORT.md](docs/reports/STAGE_1_PRETRAIN_REPORT.md)
+  * Чекпоинты (`stage1_model.pt`, `latest.pt`, графики, логи и SHA-256) на Google Drive: https://drive.google.com/drive/folders/1i6Rrrnfi93QeZv99NglGM_6GvxCJ9rST?usp=sharing *(распаковать в `artifacts/checkpoints/stage1_pretrain/`)*
+
+---
+
 ## Быстрый старт (окружение)
 
 ```bash

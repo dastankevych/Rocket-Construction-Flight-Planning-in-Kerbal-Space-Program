@@ -143,6 +143,10 @@ def craft_part_blocks(ksp: Path) -> dict[str, list[str]]:
     files: list[Path] = []
     for group in groups:
         for path in group:
+            # Our own exports (scripts/ksp_calibration/make_test_crafts.py) are not templates:
+            # the output must not depend on what was exported on this machine before.
+            if path.stem.startswith(("KSPSIM_", "KSPZOO_")):
+                continue
             if path not in seen_paths:
                 seen_paths.add(path)
                 files.append(path)

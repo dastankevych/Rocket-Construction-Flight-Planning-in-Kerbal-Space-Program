@@ -80,7 +80,7 @@ def test_reference_craft_layout_and_staging(ksp) -> None:
 UPPER = ["PAYLOAD_0.8T", "TANK_FLT400", "ENG_TERRIER"]
 LOWER = ["DECOUPLER", "TANK_FLT800", "ENG_SWIVEL", "FINS_BASIC", "SYM_X4"]
 DENSITY = {"LiquidFuel": 0.005, "Oxidizer": 0.005, "SolidFuel": 0.0075, "Ablator": 0.001,
-           "MonoPropellant": 0.004}  # fmt: skip
+           "MonoPropellant": 0.004, "XenonGas": 0.0001}  # fmt: skip
 
 
 def _cases() -> dict[str, list[list[str]]]:

@@ -46,6 +46,7 @@
 * **Начать здесь:** [00_ARCHITECTURE_AND_OVERVIEW.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/00_ARCHITECTURE_AND_OVERVIEW.md) — вход/выход, архитектура 100M, слои 5–6.
 * **Константы и детали:** [08_PARTS_AND_CONSTANTS_REFERENCE.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/08_PARTS_AND_CONSTANTS_REFERENCE.md) — единый источник правды по Кербину и ТТХ деталей.
 * **Для агентов:** [AGENTS.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/AGENTS.md) — порядок разработки модулей и жёсткие ограничения.
+* **Симулятор за 2 минуты:** [10_SIMULATOR_GUIDE.md](docs/10_SIMULATOR_GUIDE.md) — модули, контракты, фазы полёта, физика, правила сборки, ошибки и награда, сверка с игрой. Почему он устроен так: [09_SIMULATOR_DESIGN_DECISIONS.md](docs/09_SIMULATOR_DESIGN_DECISIONS.md). Ход текущих работ: [reports/SIMULATOR_238_PROGRESS.md](docs/reports/SIMULATOR_238_PROGRESS.md).
 
 ---
 
@@ -74,7 +75,7 @@ pytest
 
 ## 3D-симулятор Кербина `kerbin_sim` (этап А)
 
-Чистый Python (без numpy), детерминированный, ~25 мс на полный полёт до орбиты. Физика и все параметры описаны в [docs/08, раздел 4](docs/08_PARTS_AND_CONSTANTS_REFERENCE.md).
+Чистый Python (без numpy), детерминированный, ~40–50 мс на полный полёт до орбиты, все 238 деталей каталога. Быстрый гайд — [docs/10](docs/10_SIMULATOR_GUIDE.md), физика и все параметры — [docs/08, раздел 4](docs/08_PARTS_AND_CONSTANTS_REFERENCE.md).
 
 ```python
 from simulator import simulate_mission, format_flight_log, launch_azimuth_for_inclination
@@ -97,10 +98,10 @@ print(format_flight_log(result))                       # event-driven лог д�
 
 ### Калибровка по настоящей игре (KSP 1.12.5)
 
-* `python scripts/ksp_calibration/extract_ksp_parts.py ["путь/к/KSP"]` — сверяет каталог, drag-кубы, кривые сопротивления и подъёмной силы `Physics.cfg` и моменты маховиков с установленной игрой (только чтение); все разделы должны быть `OK`.
+* `python scripts/ksp_calibration/extract_ksp_parts.py ["путь/к/KSP"]` — сверяет все 238 деталей каталога (массы, топливо, двигатели, drag-кубы и кожухи, длины, узлы, маховики, перья, `radial_mount`), кривые сопротивления и подъёмной силы `Physics.cfg` с установленной игрой (только чтение; без аргумента сам находит KSP); все разделы должны быть `OK`. Каталог пересобирается `python scripts/extract_ksp_parts.py`.
 * `python scripts/ksp_calibration/krpc_calibrate.py atmosphere|aero|fly` — точечные замеры через kRPC 0.8: атмосфера Кербина; сила сопротивления KSP (`simulate_aerodynamic_force_at`) по сетке высота × Mach × угол атаки для ракеты `KSPSIM_REF` на стартовом столе; лог реального полёта. `lift` — подъёмная сила и сопротивление по сетке угол атаки × Mach для ракет флота (по этим данным построена модель подъёмной силы, docs/08 раздел 4.8); `climate` — температура воздуха над KSC за целые игровые сутки и кривая давления (после неё `python scripts/ksp_calibration/build_air_tables.py` пересобирает `src/simulator/ksp_air.py`). Результаты пишутся в `artifacts/calibration/`.
 * `python scripts/ksp_calibration/game_vs_sim.py run --program orbit|vertical --repeats 2` — летит одной и той же программой управления (тангаж, курс, газ по времени) в игре и в симуляторе и сравнивает траектории; автопилот kRPC подправляется медленной внешней петлёй (держит ~0.5° ниже команды без неё; `--no-trim` отключает), время суток старта передаётся в симулятор. `compare FILE --resim` пересчитывает сохранённый прогон текущей физикой без игры. Нужны мод kRPC в `GameData` и `pip install -e ".[ksp]"`.
-* `python scripts/ksp_calibration/make_test_crafts.py --save <песочница>` — собирает испытательный флот (`scripts/ksp_calibration/test_fleet.py`) в настоящие `.craft` (экспорт `src/demo/craft_export.py`) и кладёт их в VAB сейва: эталон, выходящий на орбиту, и ракеты, которые должны разбиться разными способами (без перьев, два пера, жёсткий кивок, SRB-ускорители (проходят Max-Q ~58 кПа на перьях), слабый TWR, нехватка `dV`, двигатель без gimbal). Затем `python scripts/ksp_calibration/krpc_calibrate.py fleet` запускает каждую в игре автопилотом симулятора и сравнивает исход с предсказанием `kerbin_sim`.
+* `python scripts/ksp_calibration/make_test_crafts.py --save <песочница>` — собирает испытательный флот (`scripts/ksp_calibration/test_fleet.py`) в настоящие `.craft` (экспорт `src/demo/craft_export.py`) и кладёт их в VAB сейва: эталон, выходящий на орбиту, и ракеты, которые должны разбиться разными способами (без перьев, два пера, жёсткий кивок, SRB-ускорители (проходят Max-Q ~58 кПа на перьях), слабый TWR, нехватка `dV`, двигатель без gimbal). Затем `python scripts/ksp_calibration/krpc_calibrate.py fleet` запускает каждую в игре автопилотом симулятора и сравнивает исход с предсказанием `kerbin_sim`. Зоопарк деталей (`ZOO`, `ZOO_EXPANDED`: вместе все семейства 238-детального каталога) проверяется на столе командой `krpc_calibrate.py zoo` (масса, детали, стейджинг, аэродинамика против симулятора) и летает через `fleet --only KSPZOO_...`.
 
 `SimResult` содержит `status` (`ORBIT` / `ORBIT_MISMATCH` / `FAILED` / `INVALID`), первый код ошибки `error_code`, все нарушения `violations`, итоговую орбиту, пиковую перегрузку `max_g` (только замер: предела перегрузки, как и в KSP, нет), `max_q`, стоимость, стартовую массу, остаток `dV`, события и телеметрию. Тесты: `pytest tests/test_kerbin_sim.py`.
 

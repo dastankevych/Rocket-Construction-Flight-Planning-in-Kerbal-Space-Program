@@ -26,7 +26,8 @@
 8. [06_STAGE_6_REASONING.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/06_STAGE_6_REASONING.md) — генерация `<think>` через Top-Down сборку + намеренную поломку (Sabotage).
 9. [07_STAGE_7_RLVR_AND_DEMO.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/07_STAGE_7_RLVR_AND_DEMO.md) — GRPO (`TRL`) с наградой от `kerbin_sim.py` + запуск в реальном KSP через `kRPC`.
 10. [09_SIMULATOR_DESIGN_DECISIONS.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/09_SIMULATOR_DESIGN_DECISIONS.md) — почему симулятор устроен именно так: решения, компромиссы, неочевидные места и открытые вопросы. Обязательно перед правкой `simulator/` или `demo/craft_export.py`.
-11. [reports/SIMULATOR_238_PROGRESS.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/reports/SIMULATOR_238_PROGRESS.md) — текущий ход работ по переводу симулятора и экспорта на 238 деталей: что сделано, что найдено в игре, что открыто и что дальше.
+11. [10_SIMULATOR_GUIDE.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/10_SIMULATOR_GUIDE.md) — симулятор за 2 минуты: модули, контракты, фазы полёта, физика, правила сборки, ошибки и награда, сверка с игрой.
+12. [reports/SIMULATOR_238_PROGRESS.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/reports/SIMULATOR_238_PROGRESS.md) — текущий ход работ по переводу симулятора и экспорта на 238 деталей: что сделано, что найдено в игре, что открыто и что дальше.
 
 ---
 

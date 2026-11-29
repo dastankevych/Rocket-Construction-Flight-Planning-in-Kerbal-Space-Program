@@ -33,89 +33,75 @@
 
 ## 3. Откуда берутся данные (3D-симулятор на Python + опционально MechJeb2)
 
-Нагенерить 100+ разных полётов руками внутри игры KSP заняло бы недели. Поэтому **99% логов генерирует наш быстрый Python-симулятор `kerbin_sim.py`** (примерно 50 000 уникальных полётов за 2–3 минуты на CPU!).
+Нагенерить тысячи разных полётов руками внутри игры KSP заняло бы недели. Поэтому логи генерирует наш Python-симулятор `src/simulator/kerbin_sim.py`. Один полёт до орбиты занимает около 40–50 мс на ядро, а `simulator.batch` раскладывает прогон на все ядра кластера.
 
-### Как устроен 3D-симулятор `kerbin_sim.py` (базовая схема)
-Симулятор — это не тяжёлый 3D-движок с графикой, а цикл интегрирования уравнений движения в 3D (положение, 3D-скорость $\vec{v} = (v_x, v_y, v_z)$, ориентация: тангаж `Pitch`, курс/азимут `Heading`, крен `Roll`) с шагом `dt = 0.5–1.0 с`:
+### Как устроен 3D-симулятор `kerbin_sim.py`
+Это не 3D-движок с графикой, а честная 3D-динамика в физике KSP 1.12.5 (подробно — [10_SIMULATOR_GUIDE.md](10_SIMULATOR_GUIDE.md), почему так — [09_SIMULATOR_DESIGN_DECISIONS.md](09_SIMULATOR_DESIGN_DECISIONS.md)):
 
-```python
-# Константы Кербина
-R_KERBIN = 600_000.0
-G0 = 9.81
-ATM_HEIGHT = 70_000.0
+* **Динамика.** Положение и скорость в инерциальной системе с центром в Кербине, RK4 с шагом 0.2 с в плотном воздухе (длиннее выше, где напор меньше 1 кПа), точечная гравитация, вращающаяся атмосфера, 175 м/с вращения Кербина на старте.
+* **Воздух как в игре.** USSA-1976, сжатый ×0.8 по высоте, давление из таблицы, снятой в KSP, солнечный нагрев у земли 17–26 K. Экспонента `1.225 · exp(−h/5600)` из ранних черновиков больше не используется: у тропопаузы она ошибается в плотности на 25–40 %.
+* **Детали.** Все 238 деталей каталога (`ksp_parts_catalog.json`) с массами, тягой, кривыми `Isp`, drag-кубами и узлами из файлов игры. Пулы топлива по типу (LFO, LiquidFuel, Xenon, монотопливо), отстрел ступеней как в KSP.
+* **Аэродинамика.** Стоковые drag-кубы и кривые `Physics.cfg`, подъёмная сила корпуса и перьев по формулам KSP.
+* **Автопилот** как ascent guidance MechJeb: вертикальный подъём, кивок, гравитационный разворот, ограничение газа на Max-Q, MECO на целевом апоцентре, Кеплер до апоцентра (строка `TIME_WARP`), скругление узлом.
+* **Детекторы аварий** (порог — замеры в игре через kRPC, docs/09):
+  * `ERR_AERO_FLIP` — угол атаки сверх того, что держат подвес, маховики и управляемые перья;
+  * `ERR_ROLL_SPIN` — крен от одиночного пера, который маховики не держат дольше 1 с;
+  * `ERR_NO_CONTROL` — кивок без подвеса, маховика и управляемых перьев;
+  * `ERR_LOW_TWR`, `ERR_DV_SHORT`, `ERR_CRASH`;
+  * несовпадение орбиты (`ERR_ALT_MISMATCH`, `ERR_INC_MISMATCH`).
+  * Перегрузка только измеряется: в KSP предела нет.
 
-def simulate_ascent_3d(rocket, flight_plan):
-    t, dt = 0.0, 1.0
-    alt = 0.0
-    vel_up, vel_hor = 0.0, 0.0
-    heading = flight_plan.launch_azimuth_deg  # 90 = Восток (0° inc), 0 = Север (90° inc)
-    pitch = 90.0
-    roll_rate = 0.0
-    logs = []
+Лог полёта строит `simulator.kerbin_sim.format_flight_log(result)`: плотная телеметрия каждые 5 с на активных участках и события (`LIFTOFF`, `GRAVITY_TURN`, `MAX_Q`, `STAGE_SEP`, `MECO`, `TIME_WARP`, `BURN_START`, `TRIM`, `BURN_END`, `ORBIT`, `FAIL`). Массовая генерация:
 
-    while alt < 85_000 and t < 600:
-        # 1. Плотность воздуха на текущей высоте
-        rho = 1.225 * math.exp(-alt / 5600.0) if alt < ATM_HEIGHT else 0.0
-        speed = math.hypot(vel_up, vel_hor)
-        q_pressure = 0.5 * rho * (speed ** 2)
-        drag_force = q_pressure * rocket.drag_coeff * rocket.area
-
-        # 2. Проверки 3D-устойчивости (то, ради чего нам нужно честное 3D!)
-        if not rocket.has_symmetric_fins and speed > 200 and rho > 0.01:
-            roll_rate += 15.0 * dt
-            if roll_rate > 40.0:
-                return "ERR_ROLL_SPIN", logs  # Закрутило по крену из-за несимметрии!
-        if q_pressure > 15_000 and pitch < 85 and not rocket.has_fins:
-            return "ERR_AERO_FLIP", logs      # Срыв потока: центр давления выше центра масс!
-        if pitch < 88 and not rocket.has_control_authority():
-            return "ERR_NO_CONTROL", logs     # Нет ни Gimbal у двигателя, ни рулей / SAS!
-
-        # 3. Тяга, расход топлива и сброс ступени
-        throttle = flight_plan.get_throttle(alt, q_pressure)
-        thrust = rocket.current_stage.get_thrust(rho) * throttle
-        fuel_burned = (thrust / (rocket.current_stage.isp(rho) * G0)) * dt
-        rocket.burn_fuel(fuel_burned)  # При выгорании — автосброс ступени
-
-        # 4. Перегрузка G: только измеряется и пишется в лог (в KSP предела перегрузки нет)
-        g_load = (thrust - drag_force) / (rocket.total_mass * G0)
-
-        # 5. Интегрирование ускорения и обновление высоты/скорости
-        gravity = G0 * ((R_KERBIN / (R_KERBIN + alt)) ** 2)
-        accel = (thrust - drag_force) / rocket.total_mass
-        pitch = flight_plan.get_target_pitch(alt, speed)
-        vel_up += (accel * math.sin(math.radians(pitch)) - gravity) * dt
-        vel_hor += (accel * math.cos(math.radians(pitch))) * dt
-        alt += vel_up * dt
-        t += dt
-
-        if int(t) % 5 == 0:
-            logs.append(f"T+{int(t):03d}s: Alt={alt/1000:.1f}km, Vel={speed:.0f}m/s, Pitch={pitch:.0f}, RollRate={roll_rate:.1f}, Q={q_pressure/1000:.1f}kPa, G={g_load:.1f}")
-
-    # Выше атмосферы (70+ км) орбита проверяется формулами Кеплера за микросекунду
-    return check_orbit_3d(alt, vel_up, vel_hor, heading), logs
+```bash
+PYTHONPATH=src python -m simulator.batch run jobs.jsonl out.jsonl --workers 32 --telemetry
 ```
 
-*Дополнительный источник реальных эталонных логов (для калибровки):* 20–50 полётов можно записать напрямую в игре KSP через встроенный `Flight Recorder` мода **MechJeb2** (кнопка Export to CSV), чтобы настроить коэффициенты трения и `drag_coeff` в нашем Python-симуляторе так, чтобы они совпадали с реальной игрой.
+Каждая строка `jobs.jsonl` содержит `{"mission": ..., "rocket": ..., "flight_plan": ...}` или `{"mission": ..., "completion": "<текст модели>"}`. На выходе — вердикт, награда, ключевые числа полёта, `sim_version` и (с `--telemetry`) телеметрия.
+
+*Сверка с игрой.* Симулятор сверен с реальной KSP 1.12.5 через kRPC: данные деталей — по файлам игры (`scripts/ksp_calibration/extract_ksp_parts.py`), аэродинамика — замерами на столе (`krpc_calibrate.py zoo`), полёты — тестовым флотом (`krpc_calibrate.py fleet`, `game_vs_sim.py`). Результаты и открытые расхождения — в docs/09 и `docs/reports/SIMULATOR_238_PROGRESS.md`.
 
 ---
 
 ## 4. Как выглядит 1 пример в файле `long_context.jsonl`
 
+Реальный лог эталонной ракеты (FL-T400 + Terrier над FL-T800 + Swivel + 4 пера, нагрузка 1.2 т, орбита 85 км / 10°), как его выдаёт `format_flight_log()`:
+
 ```text
 [FLIGHT_LOG #1408]
-Mission: Target Orbit 85x85km, Inc=10.0 deg | Rocket: STG2(FLT400, TERRIER) + STG1(FLT800, SWIVEL, FINS_x4)
---- PHASE 1: ATMOSPHERIC ASCENT (Azimuth=80 deg) ---
-T+000s: Alt=0.0km, Vel=0m/s, Pitch=90, RollRate=0.0, Q=0.0kPa, G=1.6, Stage=1
-T+005s: Alt=0.2km, Vel=58m/s, Pitch=90, RollRate=0.0, Q=2.0kPa, G=1.7, Stage=1
-... (подробные строки каждые 2-5 секунд: разворот на 7.5 км, прохождение Max-Q со сбросом тяги до 75%) ...
-T+095s: Alt=38.4km, Vel=1140m/s, Pitch=32, RollRate=0.0, Q=0.4kPa, G=2.8 -> [STAGE_1_SEP]
-T+155s: Alt=72.0km, Vel=1890m/s, Pitch=12, Q=0.0kPa, Ap=85.5km -> [MECO]
---- PHASE 2: ORBITAL COAST ---
-[TIME WARP: 185 seconds coasting to Apoapsis at 85.5 km]
---- PHASE 3: CIRCULARIZATION BURN ---
-T+340s: [BURN_START] Attitude=PROGRADE, dV_rem=520m/s, Stage=2
-... (строки дожига в апоцентре) ...
-T+372s: [BURN_END] Final Orbit: Ap=85.5km, Pe=84.9km, Inc=10.02 deg.
+Mission: Target Orbit 85x85km, Inc=10.0 deg | Rocket: STG2(PAYLOAD_1.2T, FLT400, TERRIER) + STG1(DECOUPLER, FLT800, SWIVEL, FINS_BASIC SYM_X4)
+T+000.0s: [LIFTOFF] Liftoff, TWR=1.71, stage 1
+T+000.0s: Alt=0.1km, Vel=0m/s, Pitch=90, AoA=0.0, RollRate=0.0, Q=0.0kPa, G=1.7, Thr=100%, Ap=0.1km, Stage=1
+T+005.0s: Alt=0.2km, Vel=37m/s, Pitch=90, AoA=0.1, RollRate=0.0, Q=0.7kPa, G=1.8, Thr=100%, Ap=0.2km, Stage=1
+T+010.0s: Alt=0.4km, Vel=76m/s, Pitch=90, AoA=0.2, RollRate=0.0, Q=3.2kPa, G=1.8, Thr=100%, Ap=0.7km, Stage=1
+T+015.0s: Alt=0.9km, Vel=120m/s, Pitch=90, AoA=0.2, RollRate=0.0, Q=7.3kPa, G=1.9, Thr=100%, Ap=1.7km, Stage=1
+T+015.6s: [GRAVITY_TURN] Pitch kick 16.0 deg, plane azimuth 80.0 (surface heading 79.2)
+T+020.0s: Alt=1.6km, Vel=151m/s, Pitch=74, AoA=8.5, RollRate=0.0, Q=10.7kPa, G=1.4, Thr=75%, Ap=2.8km, Stage=1
+T+025.0s: Alt=2.4km, Vel=175m/s, Pitch=74, AoA=1.6, RollRate=0.0, Q=13.0kPa, G=1.5, Thr=75%, Ap=3.9km, Stage=1
+T+030.0s: Alt=3.3km, Vel=207m/s, Pitch=72, AoA=0.1, RollRate=0.0, Q=16.1kPa, G=1.6, Thr=75%, Ap=5.3km, Stage=1
+T+035.0s: Alt=4.4km, Vel=243m/s, Pitch=67, AoA=0.1, RollRate=0.0, Q=19.5kPa, G=1.7, Thr=75%, Ap=7.0km, Stage=1
+T+040.0s: Alt=5.6km, Vel=285m/s, Pitch=63, AoA=0.1, RollRate=0.0, Q=22.8kPa, G=1.8, Thr=75%, Ap=9.0km, Stage=1
+T+045.0s: Alt=6.9km, Vel=334m/s, Pitch=59, AoA=0.1, RollRate=0.0, Q=26.0kPa, G=2.0, Thr=75%, Ap=11.4km, Stage=1
+T+050.0s: Alt=8.5km, Vel=392m/s, Pitch=56, AoA=0.1, RollRate=0.0, Q=28.7kPa, G=2.1, Thr=75%, Ap=14.2km, Stage=1
+T+051.2s: [MAX_Q] Max-Q 29.1 kPa
+T+055.0s: Alt=10.2km, Vel=459m/s, Pitch=52, AoA=0.1, RollRate=0.0, Q=28.7kPa, G=2.2, Thr=75%, Ap=17.5km, Stage=1
+T+060.0s: Alt=12.1km, Vel=535m/s, Pitch=49, AoA=0.1, RollRate=0.0, Q=27.0kPa, G=2.3, Thr=75%, Ap=21.3km, Stage=1
+T+065.0s: Alt=14.2km, Vel=619m/s, Pitch=46, AoA=0.1, RollRate=0.0, Q=24.0kPa, G=2.5, Thr=75%, Ap=25.9km, Stage=1
+T+070.0s: Alt=16.6km, Vel=711m/s, Pitch=44, AoA=0.1, RollRate=0.0, Q=20.0kPa, G=2.6, Thr=75%, Ap=31.2km, Stage=1
+T+071.9s: [STAGE_SEP] Stage 1 burnout -> decoupled
+T+071.9s: [IGNITION] Stage 2 active
+T+075.1s: Alt=19.2km, Vel=763m/s, Pitch=42, AoA=0.1, RollRate=0.0, Q=13.7kPa, G=1.1, Thr=75%, Ap=35.1km, Stage=2
+T+080.1s: Alt=21.7km, Vel=794m/s, Pitch=40, AoA=0.2, RollRate=0.0, Q=9.0kPa, G=1.6, Thr=100%, Ap=37.8km, Stage=2
+T+085.1s: Alt=24.3km, Vel=843m/s, Pitch=38, AoA=0.2, RollRate=0.0, Q=6.2kPa, G=1.6, Thr=100%, Ap=41.4km, Stage=2
+T+090.1s: Alt=26.9km, Vel=896m/s, Pitch=36, AoA=0.2, RollRate=0.0, Q=4.2kPa, G=1.7, Thr=100%, Ap=45.1km, Stage=2
+... (каждые 5 с до апоцентра; Кеплер-участок одной строкой) ...
+T+133.9s: [MECO] Target Ap reached: Ap=85.0 km
+T+173.1s: [ATMO_EXIT] Left the atmosphere, Ap=85.0 km
+T+220.1s: [TIME WARP] Coasted 47 s toward Ap=85.0 km
+T+220.1s: [BURN_START] Circularize at Ap: attitude PROGRADE, dV=880 m/s, est. burn 39 s, stage 2
+T+277.3s: [TRIM] Trim burn 3 m/s (orbit 84.0x85.6 km)
+T+315.3s: [BURN_END] Orbit Ap=85.0 km, Pe=84.7 km, Inc=10.00 deg
+T+315.3s: [ORBIT] Stable orbit 84.7x85.0 km, inc 10.00 deg
 STATUS: ORBIT_SUCCESS.
 ```
 

@@ -28,7 +28,13 @@ from bisect import bisect_right
 from collections.abc import Iterable
 from functools import lru_cache
 
-from simulator.constants import KSP_DRAG_CURVES, KSP_DRAG_GLOBALS
+from simulator.constants import (
+    BODY_LIFT_AOA_SHAPE,
+    KSP_DRAG_CURVES,
+    KSP_DRAG_GLOBALS,
+    KSP_LIFT_CURVES,
+    KSP_LIFT_GLOBALS,
+)
 
 Key = tuple[float, float, float, float]  # (time, value, in_tangent, out_tangent)
 Face = tuple[float, float]  # (area m^2, raw drag-cube coefficient)
@@ -187,6 +193,77 @@ def area_drag(
     trail = t_tail * (surf * (1.0 - cos_a) + tailv * cos_a)
     sides = t_side * (surf * (4.0 - 2.0 * sin_a) + (tipv + tailv) * sin_a)
     return lead + trail + sides
+
+
+# ---------------------------------------------------------------------------------- lift
+# KSP 1.12 lift, verified against the game's own aero model (krpc_calibrate.py lift):
+#   fin (ModuleLiftingSurface, per fin facing the flow), force along the fin normal:
+#       N = q[Pa] * 1000 * liftMultiplier * deflectionLiftCoeff * Default.lift(sin a) * liftMach(M)
+#     -> lift N cos a, drag N sin a; plus profile drag
+#       q * 1000 * liftDragMultiplier * deflectionLiftCoeff * Default.drag(sin a) * dragMach(M)
+#   body lift (every other part except the payload pod and the parachute), perpendicular to flow:
+#       L = q * bodyLiftMultiplier * BodyLift.liftMach(M) * area * BodyLift.lift(sin a) * sin a
+#           * shape(a)
+# A symmetric fin group of n fins acts like n/2 fins facing the flow (in KSP's linear range, for
+# any roll), which is what the simulator uses since it does not track roll.
+FIN_LIFT = FloatCurve(KSP_LIFT_CURVES["Default.lift"])
+FIN_LIFT_MACH = FloatCurve(KSP_LIFT_CURVES["Default.liftMach"])
+FIN_DRAG = FloatCurve(KSP_LIFT_CURVES["Default.drag"])
+FIN_DRAG_MACH = FloatCurve(KSP_LIFT_CURVES["Default.dragMach"])
+BODY_LIFT = FloatCurve(KSP_LIFT_CURVES["BodyLift.lift"])
+BODY_LIFT_MACH = FloatCurve(KSP_LIFT_CURVES["BodyLift.liftMach"])
+_FIN_DLC = KSP_LIFT_GLOBALS["FIN_DEFLECTION_LIFT_COEFF"]
+FIN_NORMAL_SCALE = KSP_LIFT_GLOBALS["LIFT_MULTIPLIER"] * _FIN_DLC  # kN per Pa per facing fin
+FIN_PROFILE_SCALE = KSP_LIFT_GLOBALS["LIFT_DRAG_MULTIPLIER"] * _FIN_DLC
+BODY_LIFT_SCALE = KSP_LIFT_GLOBALS["BODY_LIFT_MULTIPLIER"] / 1000.0  # kN per Pa per m^2
+_SHAPE_DEG = [a for a, _ in BODY_LIFT_AOA_SHAPE]
+_SHAPE_VAL = [s for _, s in BODY_LIFT_AOA_SHAPE]
+
+_BLM: list[float] = []
+_FLM: list[float] = []
+_FDM: list[float] = []
+for _i in range(_N_MACH + 1):
+    _m = _i * MACH_STEP
+    _BLM.append(BODY_LIFT_MACH.evaluate(_m))
+    _FLM.append(FIN_LIFT_MACH.evaluate(_m))
+    _FDM.append(FIN_DRAG_MACH.evaluate(_m))
+
+
+def body_lift_shape(aoa_deg: float) -> float:
+    a = min(max(aoa_deg, 0.0), 90.0)
+    i = min(bisect_right(_SHAPE_DEG, a) - 1, len(_SHAPE_DEG) - 2)
+    f = (a - _SHAPE_DEG[i]) / (_SHAPE_DEG[i + 1] - _SHAPE_DEG[i])
+    return _SHAPE_VAL[i] + f * (_SHAPE_VAL[i + 1] - _SHAPE_VAL[i])
+
+
+def lift_coefficients(
+    aoa_deg: float, body_area_m2: float, n_fins: int
+) -> tuple[float, float, float]:
+    """AoA-dependent factors held over a step: (body lift, fin normal, fin profile drag) in kN per
+    Pa of dynamic pressure, before the Mach factors of `lift_mach_factors`."""
+    a = min(max(aoa_deg, 0.0), 180.0)
+    if a > 90.0:  # tail first: same geometry, mirrored
+        a = 180.0 - a
+    s = math.sin(math.radians(a))
+    body = BODY_LIFT_SCALE * body_area_m2 * BODY_LIFT.evaluate(s) * s * body_lift_shape(a)
+    facing = 0.5 * n_fins
+    fin_normal = FIN_NORMAL_SCALE * facing * FIN_LIFT.evaluate(s)
+    fin_profile = FIN_PROFILE_SCALE * facing * (FIN_DRAG.evaluate(s) + FIN_DRAG.evaluate(0.0))
+    return body, fin_normal, fin_profile
+
+
+def lift_mach_factors(mach: float) -> tuple[float, float, float]:
+    """(BodyLift.liftMach, Default.liftMach, Default.dragMach) at a Mach number (tabulated)."""
+    x = max(mach, 0.0) * _INV_MACH_STEP
+    if x >= _N_MACH:
+        return _BLM[-1], _FLM[-1], _FDM[-1]
+    i = int(x)
+    f = x - i
+    return (
+        _BLM[i] + f * (_BLM[i + 1] - _BLM[i]),
+        _FLM[i] + f * (_FLM[i + 1] - _FLM[i]),
+        _FDM[i] + f * (_FDM[i + 1] - _FDM[i]),
+    )
 
 
 def pseudo_reynolds_multiplier(rho_v: float) -> float:

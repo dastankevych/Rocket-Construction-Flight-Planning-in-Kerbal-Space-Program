@@ -21,7 +21,7 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from simulator.atmosphere import density_and_sound, pressure_atm
+from simulator.atmosphere import kerbin_air
 from simulator.constants import KERBIN_CONSTANTS, SIM_PARAMS
 from simulator.kerbin_sim import _Abort, _Flight
 from simulator.mission import parse_flight_plan, parse_mission
@@ -143,9 +143,9 @@ def _sample(fl: _Flight, r0, throttle: float) -> dict:
     alt = rn - R_KERBIN
     vs = surface_velocity(r, v)
     srf = v_norm(vs)
-    rho, sound = density_and_sound(alt)
+    rho, sound = fl.air.density_and_sound(alt)
     el = orbital_elements(r, v)
-    thrust = fl.veh.propulsion(pressure_atm(alt), throttle)[0] if fl.veh.active else 0.0
+    thrust = fl.veh.propulsion(fl.air.pressure_atm(alt), throttle)[0] if fl.veh.active else 0.0
     pitch, heading = pitch_heading_of(r, fl.att)
     cos_dr = v_dot(r, r0) / (rn * v_norm(r0))
     return {
@@ -180,6 +180,8 @@ def fly_program(
     sample_dt: float = 0.5,
     dt: float | None = None,
     launch_alt_m: float | None = None,
+    hour_angle_deg: float | None = None,
+    temp_offset_k: float | None = None,
 ) -> dict:
     """Fly `program` open loop; returns {"samples": [...], "events": [...], "end": reason}.
 
@@ -189,7 +191,8 @@ def fly_program(
     cutoff) happen exactly when the program says. Steps are `dt` (default DT_S) long, or
     COAST_DT_MULT times that when coasting above the atmosphere. `launch_alt_m` starts the
     vehicle at that pad altitude (e.g. the game rocket's measured centre of mass) instead of the
-    launch-site default.
+    launch-site default. `hour_angle_deg` (sun at the pad, 0 = noon) or `temp_offset_k` (pad air
+    temperature above the USSA base) set the game's air for that launch time; default: daily mean.
     """
     if attitude not in ("track", "exact"):
         raise ValueError("attitude must be 'track' or 'exact'")
@@ -199,7 +202,12 @@ def fly_program(
     base_dt = dt or SIM_PARAMS["DT_S"]
     atm = KERBIN_CONSTANTS["ATM_HEIGHT_M"]
     fl = _Flight(
-        Vehicle.from_rocket_json(rocket), parse_flight_plan(_PLAN, mission), mission, base_dt, False
+        Vehicle.from_rocket_json(rocket),
+        parse_flight_plan(_PLAN, mission),
+        mission,
+        base_dt,
+        False,
+        kerbin_air(hour_angle_deg, temp_offset_k),
     )
     if launch_alt_m is not None:
         fl.r, fl.v = launch_site_state(alt_m=launch_alt_m)

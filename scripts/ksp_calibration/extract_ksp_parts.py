@@ -18,7 +18,13 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from demo.ksp_files import DEFAULT_KSP, children, floats, parse_confignode, value, values
-from simulator.constants import KSP_DRAG_CURVES, KSP_DRAG_GLOBALS, SIM_PARAMS
+from simulator.constants import (
+    KSP_DRAG_CURVES,
+    KSP_DRAG_GLOBALS,
+    KSP_LIFT_CURVES,
+    KSP_LIFT_GLOBALS,
+    SIM_PARAMS,
+)
 from simulator.parts import KSP_DRAG_CUBES, KSP_PART_LENGTH_M, KSP_PARTS_CATALOG
 
 # KSP resource densities, t per unit.
@@ -164,6 +170,46 @@ def check_physics(ksp: Path) -> list[str]:
     return issues
 
 
+def check_lift(ksp: Path) -> list[str]:
+    """Lift multipliers and the Default / BodyLift curve sets vs Physics.cfg, and the fin's
+    deflectionLiftCoeff vs basicFin.cfg."""
+    text = (ksp / "Physics.cfg").read_text(encoding="utf-8-sig", errors="replace")
+    issues = []
+    for key, ours in (
+        ("liftMultiplier", KSP_LIFT_GLOBALS["LIFT_MULTIPLIER"]),
+        ("liftDragMultiplier", KSP_LIFT_GLOBALS["LIFT_DRAG_MULTIPLIER"]),
+        ("bodyLiftMultiplier", KSP_LIFT_GLOBALS["BODY_LIFT_MULTIPLIER"]),
+    ):
+        m = re.search(rf"^\s*{key}\s*=\s*([-\d.eE]+)", text, re.MULTILINE)
+        if not m or abs(float(m.group(1)) - ours) > 1e-9:
+            issues.append(f"{key}: ours {ours} vs KSP {m.group(1) if m else 'missing'}")
+    for name, ours in KSP_LIFT_CURVES.items():
+        surface, curve = name.split(".")
+        block = re.search(
+            rf"name\s*=\s*{surface}\s*\n(.*?)\n\t}}", text, re.DOTALL
+        )  # one LIFTING_SURFACE block
+        m = block and re.search(
+            rf"^\s*{curve}\b[^\n]*\n\s*\{{(.*?)\}}", block.group(1), re.MULTILINE | re.DOTALL
+        )
+        game = (
+            [tuple(floats(k)) for k in re.findall(r"key\s*=\s*([^\n]+)", m.group(1))] if m else []
+        )
+        if len(game) != len(ours) or any(
+            abs(a - b) > 1e-6
+            for g, o in zip(game, ours, strict=False)
+            for a, b in zip(g, o, strict=False)
+        ):
+            issues.append(f"{name}: ours {ours} vs KSP {game}")
+    fin = (ksp / "GameData/Squad/Parts/Aero/basicFin/basicFin.cfg").read_text(
+        encoding="utf-8-sig", errors="replace"
+    )
+    m = re.search(r"deflectionLiftCoeff\s*=\s*([-\d.eE]+)", fin)
+    ours = KSP_LIFT_GLOBALS["FIN_DEFLECTION_LIFT_COEFF"]
+    if not m or abs(float(m.group(1)) - ours) > 1e-9:
+        issues.append(f"basicFin deflectionLiftCoeff: ours {ours} vs KSP {m and m.group(1)}")
+    return issues
+
+
 def check_torques(ksp: Path) -> list[str]:
     """Reaction-wheel torques in SIM_PARAMS vs the stock parts they stand for."""
     wanted = {  # payloads fly as a Mk1 pod in the game (demo.craft_export)
@@ -206,6 +252,7 @@ def main() -> None:
         "drag cubes & lengths (section 4.7)": check_cubes(parts, load_cubes(ksp)),
         "Physics.cfg drag (section 4.6)": check_physics(ksp),
         "reaction-wheel torques (section 3)": check_torques(ksp),
+        "lift curves & multipliers (section 4.8)": check_lift(ksp),
     }
     for title, issues in sections.items():
         print(f"\n== {title}: {'OK' if not issues else f'{len(issues)} difference(s)'}")

@@ -40,6 +40,13 @@ G0 = KERBIN_CONSTANTS["G0"]
 # change its outline; fins and radial SRBs are side-mounted).
 _STACK_CATEGORIES = ("payload", "fuel_tank", "liquid_engine", "decoupler", "aero_nosecone")
 _STACK_TOKENS_EXTRA = ("HEATSHIELD_1M",)
+_LIFTING_SURFACES = ("FINS_BASIC",)  # ModuleLiftingSurface: lift/drag curves, no drag cube
+_NO_BODY_LIFT = ("PARACHUTE_MK16",)  # bodyLiftMultiplier = 0 in its part cfg
+# Measured in KSP 1.12: the Terrier flies with its shroud ("Fairing") drag cube even with nothing
+# below it, whether it was never attached (KSPSIM_LOWTWR on the pad) or after its decoupler fired
+# (KSPSIM_REF upper stage in flight); game drag matches that cube within 2%, the clean one is ~40%
+# low. Other engines use the clean cube at the bottom of the stack, as measured for the Swivel.
+_ALWAYS_SHROUDED = ("ENG_TERRIER",)
 _EPS_FUEL_T = 1e-9
 
 
@@ -61,7 +68,7 @@ class EngineGroup:
 
     def isp(self, p_atm: float) -> float:
         s = self.spec
-        return max(0.001, s.isp_vac + (s.isp_asl - s.isp_vac) * p_atm)
+        return s.isp_at(p_atm)
 
     def thrust(self, p_atm: float, throttle: float = 1.0) -> float:
         """Group thrust at ambient pressure `p_atm`, kN."""
@@ -357,7 +364,9 @@ class Vehicle:
                 cubes.append(
                     DragCube(base.top, base.bottom, tuple((a * k, d) for a, d in base.sides))
                 )
-            elif token in KSP_DRAG_CUBES_SHROUDED and i < len(axial) - 1:
+            elif token in KSP_DRAG_CUBES_SHROUDED and (
+                i < len(axial) - 1 or token in _ALWAYS_SHROUDED
+            ):
                 cubes.append(KSP_DRAG_CUBES_SHROUDED[token])
             else:
                 cubes.append(KSP_DRAG_CUBES[token])
@@ -393,14 +402,35 @@ class Vehicle:
             [SIM_PARAMS["DEFAULT_STACK_AREA_M2"]] + [max(c.top[0], c.bottom[0]) for c in cubes]
         )
         frontal = core
+        # KSP body lift: every stack part except the payload pod (Mk1 pod: lift only while its
+        # bottom node is free) and parachutes (bodyLiftMultiplier = 0); radial parts are partly
+        # occluded by the core. Fins are lifting surfaces instead (no drag cube in KSP either).
+        axial = [token for s in self.attached for token, _ in s.axial]
+        body_lift = SIM_PARAMS["BODY_LIFT_AREA_PER_SIDE"] * sum(
+            sum(a for a, _ in cube.sides) / 4.0
+            for token, cube in zip(axial, cubes, strict=True)
+            if token not in PAYLOAD_CATALOG and token not in _NO_BODY_LIFT
+        )
+        fins = 0
         for s in self.attached:
             for token, count in s.radial:
+                if token in _LIFTING_SURFACES:
+                    fins += count
+                    continue
                 cube = KSP_DRAG_CUBES[token]
+                body_lift += (
+                    SIM_PARAMS["BODY_LIFT_AREA_PER_RADIAL_SIDE"]
+                    * count
+                    * sum(a for a, _ in cube.sides)
+                    / 4.0
+                )
                 tip.append((cube.top[0] * count, cube.top[1]))
                 tail.append((cube.bottom[0] * count, cube.bottom[1]))
                 side.extend((a * count / 4.0, d) for a, d in cube.sides)
                 frontal += cube.top[0] * count
         self._frontal = frontal
+        self._body_lift_area = body_lift
+        self._fins = fins
         self._core_radius = math.sqrt(core / math.pi)
         self._wheels = sum(s.n_reaction_wheels for s in self.attached)
         self._asym_fins = sum(s.asym_fins for s in self.attached)
@@ -410,6 +440,11 @@ class Vehicle:
     def frontal_area_m2(self) -> float:
         self._refresh_aero()
         return self._frontal
+
+    def lift_geometry(self) -> tuple[float, int]:
+        """(KSP body-lift area m^2, number of attached fins) for aero.lift_coefficients."""
+        self._refresh_aero()
+        return self._body_lift_area, self._fins
 
     def drag_tables(self) -> tuple[list[float], list[float], list[float]]:
         """Mach-tabulated KSP face sums (tip, tail, one side) for aero.area_drag."""

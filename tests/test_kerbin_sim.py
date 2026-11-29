@@ -329,7 +329,7 @@ def test_reference_rocket_reaches_85km_orbit(reference_result) -> None:
         "ORBIT",
     ):
         assert kind in kinds, kind
-    assert 10_000.0 < res.max_q_pa < 30_000.0
+    assert 10_000.0 < res.max_q_pa < 35_000.0  # lift deepens the turn: ~31 kPa
 
 
 def test_reference_flight_log_is_event_driven(reference_result) -> None:
@@ -493,7 +493,9 @@ def test_docs_late_gravity_turn_is_too_steep() -> None:
     # 9 deg at 7.5 km leaves the stack near-vertical: realistic KSP 1.x outcome is running dry.
     steep = plan(gravity_turn_start_m=7500, initial_pitch_deg=9)
     res = simulate_mission(MISSION, rocket(), steep)
-    assert res.error_code == "ERR_DV_SHORT"
+    # It burns (almost) everything and still ends below 70 km: dry or never circularized.
+    assert not res.success and res.error_code in ("ERR_DV_SHORT", "ERR_CRASH")
+    assert res.orbit.pe_alt_m < 70_000.0 and res.dv_remaining_vac_ms < 50.0
     # The pod-topped booster burns out near F/m_dry = 3.6 g, as the static G_max formula predicts.
     assert res.max_g == pytest.approx(3.6, abs=0.15)
 

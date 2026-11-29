@@ -32,7 +32,6 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
-from simulator.aero import DRAG_FORCE_SCALE, area_drag, pseudo_reynolds_multiplier
 from simulator.atmosphere import density, pressure_pa, temperature_k
 from simulator.constants import KERBIN_ATMOSPHERE
 from simulator.orbit import R_KERBIN, v_cross, v_dot, v_norm, v_scale, v_sub, v_unit
@@ -94,11 +93,23 @@ def ksp_sound_speed(temperature: float) -> float:
 def sim_drag_newton(
     vehicle: Vehicle, rho: float, speed: float, mach: float, aoa_deg: float
 ) -> float:
-    """kerbin_sim drag force (N) for this vehicle at a given density, airspeed, Mach and AoA."""
+    """kerbin_sim drag force (N) for this vehicle at a given density, airspeed, Mach and AoA:
+    drag cubes plus the fins' lifting-surface drag (normal-force and profile parts)."""
+    from simulator.aero import lift_coefficients
+    from simulator.kerbin_sim import _aero_kn
+
     a = math.radians(aoa_deg)
-    area = area_drag(mach, math.cos(a), math.sin(a), *vehicle.drag_tables())
-    q = 0.5 * rho * speed * speed
-    return q * area * pseudo_reynolds_multiplier(rho * speed) * DRAG_FORCE_SCALE * 1000.0
+    body, fins = vehicle.lift_geometry()
+    weights = (
+        math.cos(a),
+        math.sin(a),
+        *vehicle.drag_tables(),
+        (0.0, 0.0, 1.0),
+        *lift_coefficients(aoa_deg, body, fins),
+        None,
+    )
+    f = _aero_kn(math.sin(a) * speed, 0.0, math.cos(a) * speed, speed, rho, speed / mach, weights)
+    return -(f[0] * math.sin(a) + f[2] * math.cos(a)) * 1000.0
 
 
 def ratio_summary(rows: list[dict], key: str) -> dict:
@@ -112,15 +123,31 @@ def ratio_summary(rows: list[dict], key: str) -> dict:
 def active_vessel(sc, launch: bool, timeout_s: float = 120.0, craft: str = CRAFT):
     """The active vessel; with `launch`, roll `craft` out of the VAB (recovering what is there)."""
     if launch:
-        require(sc, "launch_vessel_from_vab")(craft)
+        try:
+            old = sc.active_vessel
+        except Exception:  # noqa: BLE001 - no vessel outside the flight scene
+            old = None
+        # Always with a pilot: an uncrewed Mk1 pod fails KSP's "no control sources" pre-flight
+        # check, which pops a confirmation dialog in the game and blocks the launch call.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from game_vs_sim import pick_pilot, recover_pad_vessel
+
+        recover_pad_vessel(sc, old)
+        sc.launch_vessel("VAB", craft, "LaunchPad", crew=[pick_pilot(sc)], recover=True)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:  # the flight scene can take a while to load
             try:
                 vessel = sc.active_vessel
+                fresh = (
+                    vessel is not None
+                    and vessel != old
+                    and vessel.name == craft
+                    and vessel.situation == sc.VesselSituation.pre_launch
+                )
             except Exception as exc:  # noqa: BLE001 - kRPC raises while the scene is loading
                 print(f"waiting for the flight scene ({type(exc).__name__})")
-                vessel = None
-            if vessel is not None and vessel.name == craft:
+                fresh = False
+            if fresh:
                 time.sleep(2.0)  # let physics settle on the pad
                 return vessel
             time.sleep(1.0)
@@ -257,6 +284,148 @@ def cmd_aero(args: argparse.Namespace) -> None:
     summary = {"all": ratio_summary(rows, "drag_ratio"), "aoa0_by_mach": by_mach}
     print("summary:", json.dumps(summary, indent=1))
     print("saved", save("aero", {"craft": vessel.name, "rows": rows, "summary": summary}))
+
+
+# ------------------------------------------------------------------------------- lift
+def cmd_lift(args: argparse.Namespace) -> None:
+    """Signed lift and drag from KSP's own aero model for each fleet craft on the pad.
+
+    Lift is the force component perpendicular to the airflow, positive toward the nose (it turns
+    the velocity toward where the rocket points); `side` is the out-of-plane remainder. Two roll
+    planes 90 deg apart show whether the fin orientation matters.
+    """
+    conn = connect()
+    sc = conn.space_center
+    kerbin = sc.bodies["Kerbin"]
+    ref = kerbin.reference_frame
+    out: dict[str, list[dict]] = {}
+    for craft in args.crafts:
+        vessel = active_vessel(sc, launch=True, craft=craft)
+        flight = vessel.flight(ref)
+        simulate = require(flight, "simulate_aerodynamic_force_at")
+        up = v_unit(vessel.position(ref))
+        nose = v_unit(vessel.direction(ref))
+        rotation = vessel.rotation(ref)
+        side_a = v_unit(v_cross(nose, (0.0, 1.0, 0.0) if abs(nose[1]) < 0.9 else (1.0, 0.0, 0.0)))
+        side_b = v_unit(v_cross(nose, side_a))
+        rows = []
+        for h in args.altitudes:
+            pos = v_scale(up, R_KERBIN + h)
+            rho = kerbin.atmospheric_density_at_position(pos, ref)
+            temp = kerbin.temperature_at(pos, ref)
+            sound = ksp_sound_speed(temp)
+            for mach in args.machs:
+                speed = mach * sound
+                q = 0.5 * rho * speed * speed
+                for plane, side in (("a", side_a), ("b", side_b)):
+                    for aoa in args.aoas:
+                        a = math.radians(aoa)
+                        vdir = v_unit(
+                            tuple(
+                                math.cos(a) * n + math.sin(a) * s
+                                for n, s in zip(nose, side, strict=True)
+                            )
+                        )
+                        force = simulate(kerbin, pos, v_scale(vdir, speed), rotation)
+                        drag = -v_dot(force, vdir)
+                        # unit vector perpendicular to the airflow, toward the nose
+                        perp = v_sub(nose, v_scale(vdir, v_dot(nose, vdir)))
+                        lift_dir = v_unit(perp) if v_norm(perp) > 1e-9 else v_scale(side, -1.0)
+                        lift = v_dot(force, lift_dir)
+                        rest = v_sub(force, v_add3(v_scale(vdir, -drag), v_scale(lift_dir, lift)))
+                        rows.append(
+                            {
+                                "alt_m": h,
+                                "mach": mach,
+                                "aoa_deg": aoa,
+                                "plane": plane,
+                                "speed_ms": speed,
+                                "rho": rho,
+                                "temperature_k": temp,
+                                "q_pa": q,
+                                "drag_n": drag,
+                                "lift_n": lift,
+                                "side_n": v_norm(rest),
+                            }
+                        )
+        out[craft] = rows
+        ten = [r for r in rows if r["aoa_deg"] == 10.0 and r["plane"] == "a"]
+        for r in ten[:: max(1, len(ten) // 4)]:
+            print(
+                f"{craft:15s} alt {r['alt_m'] / 1000:4.0f} km M {r['mach']:4.2f} AoA 10: "
+                f"lift {r['lift_n']:9.1f} N  drag {r['drag_n']:9.1f} N  q {r['q_pa']:8.0f} Pa"
+            )
+    print("saved", save("lift", {"crafts": out}))
+
+
+def v_add3(a, b):
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+# ---------------------------------------------------------------------------- climate
+KSC_LON_DEG = -74.55767  # launchpad
+
+
+def _hour_angle_deg(sc, kerbin, lat: float, lon: float) -> tuple[float, float]:
+    """(sun hour angle at the site in deg, cos of the sun's zenith angle).
+
+    0 = local noon; the angle grows with time (negative in the morning, positive in the
+    afternoon), wrapping at +-180 (midnight).
+    """
+    ref = kerbin.reference_frame
+    site = v_unit(kerbin.surface_position(lat, lon, ref))
+    sun = v_unit(sc.bodies["Sun"].position(ref))
+    # kRPC body frames: y is the rotation axis; project both onto the equatorial plane
+    s2, p2 = (sun[0], sun[2]), (site[0], site[2])
+    ha = -math.degrees(math.atan2(p2[0] * s2[1] - p2[1] * s2[0], p2[0] * s2[0] + p2[1] * s2[1]))
+    return ha, v_dot(site, sun)
+
+
+def cmd_climate(args: argparse.Namespace) -> None:
+    """Kerbin's air temperature over one solar day at the pad (and a few latitudes), plus the
+    pressure curve, straight from the game: T depends on altitude, latitude and sun angle."""
+    conn = connect()
+    sc = conn.space_center
+    kerbin = sc.bodies["Kerbin"]
+    ref = kerbin.reference_frame
+    lat0 = -0.0972
+    alts = [float(h) for h in range(0, 20_000, 250)] + [
+        float(h) for h in range(20_000, 70_001, 1000)
+    ]
+    p_scale = 1000.0 if 50.0 < kerbin.pressure_at(0.0) < 200.0 else 1.0
+    pressure = [
+        {"alt_m": float(h), "p_pa": kerbin.pressure_at(float(h)) * p_scale}
+        for h in range(0, 70_001, 50)
+    ]
+    day = kerbin.rotational_period * 1.0  # sidereal; the solar day is ~0.2% longer
+    t_start = sc.ut
+    samples = []
+    for k in range(args.steps + 1):
+        if k:
+            sc.warp_to(t_start + k * day / args.steps)
+        ha, cosz = _hour_angle_deg(sc, kerbin, lat0, KSC_LON_DEG)
+        row = {"ut": sc.ut, "hour_angle_deg": ha, "cos_zenith": cosz, "lat": {}}
+        for lat in [lat0, *args.lats]:
+            grid = alts if lat == lat0 else alts[::8]
+            temps = []
+            for h in grid:
+                pos = kerbin.position_at_altitude(lat, KSC_LON_DEG, h, ref)
+                temps.append(kerbin.temperature_at(pos, ref))
+            row["lat"][f"{lat:g}"] = {"alt_m": grid, "t_k": temps}
+        if k % 4 == 0:  # density = p M / (R T) check
+            pos = kerbin.position_at_altitude(lat0, KSC_LON_DEG, 0.0, ref)
+            row["rho_check"] = {
+                "rho_game": kerbin.atmospheric_density_at_position(pos, ref),
+                "p_pa": kerbin.pressure_at(0.0) * p_scale,
+                "t_k": kerbin.temperature_at(pos, ref),
+            }
+        samples.append(row)
+        t_pad = row["lat"][f"{lat0:g}"]["t_k"]
+        print(
+            f"step {k:2d}  hour angle {ha:7.1f}  T(0) {t_pad[0]:6.2f} K  T(10 km) {t_pad[40]:6.2f} K"
+        )
+    payload = {"lon_deg": KSC_LON_DEG, "pressure": pressure, "samples": samples, "day_s": day}
+    print("saved", save("climate", payload))
 
 
 # ------------------------------------------------------------------------------ flights
@@ -560,6 +729,37 @@ def main() -> None:
     )
     b.add_argument("--aoas", type=float, nargs="+", default=[0.0, 5.0, 10.0, 20.0])
     b.set_defaults(func=cmd_aero)
+    lf = sub.add_parser("lift", help="signed lift/drag sweep of fleet crafts on the pad")
+    lf.add_argument(
+        "--crafts",
+        nargs="+",
+        default=[
+            "KSPSIM_NOFINS",
+            "KSPSIM_REF",
+            "KSPSIM_FINS2",
+            "KSPSIM_SRB",
+            "KSPSIM_RELIANT",
+            "KSPSIM_LOWTWR",
+        ],
+    )
+    lf.add_argument("--altitudes", type=float, nargs="+", default=[5_000, 20_000])
+    lf.add_argument(
+        "--machs",
+        type=float,
+        nargs="+",
+        default=[0.3, 0.5, 0.7, 0.85, 0.95, 1.05, 1.2, 1.5, 2.0, 3.0, 5.0],
+    )
+    lf.add_argument(
+        "--aoas",
+        type=float,
+        nargs="+",
+        default=[0.0, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 90.0],
+    )
+    lf.set_defaults(func=cmd_lift)
+    cl = sub.add_parser("climate", help="temperature over one day + pressure curve")
+    cl.add_argument("--steps", type=int, default=48, help="samples over one Kerbin day")
+    cl.add_argument("--lats", type=float, nargs="*", default=[3.0, 6.0, -6.0])
+    cl.set_defaults(func=cmd_climate)
     c = sub.add_parser("fly", help="launch one fleet craft and fly its plan")
     c.add_argument("--craft", default="KSPSIM_REF")
     c.add_argument("--period", type=float, default=0.1, help="real seconds between samples")

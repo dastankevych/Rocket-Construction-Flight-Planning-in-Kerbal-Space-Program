@@ -34,7 +34,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_fleet import FLEET
 
+from simulator.atmosphere import kerbin_pressure_temperature, sun_mult, surface_offset_k
+from simulator.constants import KSC_LAUNCH_SITE
 from simulator.replay import Program, fly_program, record_program
+
+KSC_LAT_DEG = KSC_LAUNCH_SITE["LATITUDE_DEG"]
 
 OUT_DIR = REPO / "artifacts" / "calibration" / "game_vs_sim"
 VERTICAL_T_END_S = 180.0
@@ -104,6 +108,16 @@ def pick_pilot(sc) -> str:
     return name
 
 
+def recover_pad_vessel(sc, vessel) -> None:
+    """Recover `vessel` if it still sits on the pad (its crew becomes available again)."""
+    try:
+        if vessel is not None and vessel.situation == sc.VesselSituation.pre_launch:
+            vessel.recover()
+            time.sleep(3.0)
+    except Exception:  # noqa: BLE001, S110 - nothing to recover, or the scene is changing
+        pass
+
+
 def launch(conn, craft: str, timeout_s: float = 180.0):
     """Roll `craft` out of the VAB with a pilot and return it once it sits on the pad."""
     sc = conn.space_center
@@ -111,6 +125,7 @@ def launch(conn, craft: str, timeout_s: float = 180.0):
         old = sc.active_vessel
     except Exception:  # noqa: BLE001 - no vessel outside the flight scene
         old = None
+    recover_pad_vessel(sc, old)  # frees its pilot, so launches do not keep hiring kerbals
     sc.launch_vessel("VAB", craft, "LaunchPad", crew=[pick_pilot(sc)], recover=True)
     pre_launch = sc.VesselSituation.pre_launch
     deadline = time.monotonic() + timeout_s
@@ -130,8 +145,38 @@ def launch(conn, craft: str, timeout_s: float = 180.0):
     raise SystemExit(f"{craft} did not reach the launch pad within {timeout_s:.0f} s")
 
 
+TRIM_GAIN = 0.5  # 1/s: the trim converges over ~2 s
+TRIM_MAX_DEG = 1.5
+TRIM_FREEZE_DEG = 2.0
+
+
+def _safe(stream):
+    try:
+        return stream()
+    except Exception:  # noqa: BLE001 - e.g. the autopilot disengaged: log nothing, keep flying
+        return None
+
+
+def _angle_deg(a, b) -> float:
+    c = _dot(a, b) / (_norm(a) * _norm(b))
+    return math.degrees(math.acos(max(-1.0, min(1.0, c))))
+
+
+def sun_hour_angle(sc, body) -> float:
+    """Sun hour angle at the launch pad now, deg (0 = local noon, grows through the day)."""
+    from krpc_calibrate import KSC_LON_DEG, _hour_angle_deg
+
+    return _hour_angle_deg(sc, body, KSC_LAT_DEG, KSC_LON_DEG)[0]
+
+
 def fly_in_game(
-    conn, craft: str, n_stages: int, prog: Program, t_end: float, log_dt: float
+    conn,
+    craft: str,
+    n_stages: int,
+    prog: Program,
+    t_end: float,
+    log_dt: float,
+    use_trim: bool = True,
 ) -> dict:
     """Fly `prog` open loop in KSP and log frame-independent state every `log_dt` s."""
     sc = conn.space_center
@@ -141,6 +186,8 @@ def fly_in_game(
     nonrot = body.non_rotating_reference_frame
     srf = v.surface_reference_frame
     f_srf, f_body, orbit = v.flight(srf), v.flight(body.reference_frame), v.orbit
+    # airspeed vector in the local up/north/east axes (srf itself moves with the vessel)
+    hybrid = sc.ReferenceFrame.create_hybrid(position=body.reference_frame, rotation=srf)
     s = {
         "ut": conn.add_stream(getattr, sc, "ut"),
         "pos": conn.add_stream(v.position, nonrot),
@@ -158,14 +205,20 @@ def fly_in_game(
         "ap": conn.add_stream(getattr, orbit, "apoapsis_altitude"),
         "pe": conn.add_stream(getattr, orbit, "periapsis_altitude"),
         "inc": conn.add_stream(getattr, orbit, "inclination"),
+        "dir": conn.add_stream(v.direction, srf),
+        # actual in-flight aerodynamic force and airflow (surface frame), to check lift directly
+        "aero": conn.add_stream(getattr, f_srf, "aerodynamic_force"),
+        "v_srf_s": conn.add_stream(getattr, v.flight(hybrid), "velocity"),
     }
     ctrl, ap = v.control, v.auto_pilot
+    hour_angle = sun_hour_angle(sc, body)
     ctrl.sas = False
     ctrl.rcs = False
     ap.reference_frame = srf
     pitch, heading, throttle = prog.at(0.0)
     ap.target_direction = surface_direction(pitch, heading)
     ap.engaged = True
+    s["ap_err"] = conn.add_stream(getattr, ap, "error")  # only valid once engaged
     ctrl.throttle = throttle
     mass_pad = s["mass"]() / 1000.0
     r0 = s["pos"]()
@@ -215,8 +268,19 @@ def fly_in_game(
             "pe_m": s["pe"](),
             "inc_deg": math.degrees(s["inc"]()),
             "presses": presses,
+            "ap_error_deg": _safe(s["ap_err"]),
+            "dir_srf": s["dir"](),
+            "aero_srf_n": _safe(s["aero"]),
+            "v_srf_srf": _safe(s["v_srf_s"]),
+            "trim_deg": math.degrees(math.asin(min(1.0, _norm(trim)))),
         }
 
+    # Outer trim loop (`trim=True`): kRPC's autopilot settles ~0.5 deg off the target in steady
+    # burns. Integrate the measured pointing error (as a vector in the surface frame) and add it
+    # to the target, slowly (TRIM_GAIN per s), capped, and frozen while the command moves fast or
+    # the ship is far off target (e.g. during the pitch kick), so it only removes steady offsets.
+    trim = (0.0, 0.0, 0.0)
+    last_t = 0.0
     try:
         while True:
             now = s["ut"]()
@@ -224,7 +288,24 @@ def fly_in_game(
             if t >= t_end:
                 break
             pitch, heading, u = prog.at(t)
-            ap.target_direction = surface_direction(pitch, heading)
+            cmd = surface_direction(pitch, heading)
+            if use_trim:
+                dt = max(0.0, t - last_t)
+                ahead = surface_direction(*prog.at(t + 0.5)[:2])
+                meas = s["dir"]()
+                err = tuple(c - m for c, m in zip(cmd, meas, strict=True))
+                moving = _angle_deg(cmd, ahead) > 0.25  # command turning faster than 0.5 deg/s
+                if not moving and _angle_deg(cmd, meas) < TRIM_FREEZE_DEG and dt < 1.0:
+                    trim = tuple(x + TRIM_GAIN * e * dt for x, e in zip(trim, err, strict=True))
+                    cap = math.sin(math.radians(TRIM_MAX_DEG))
+                    if _norm(trim) > cap:
+                        trim = tuple(x * cap / _norm(trim) for x in trim)
+                target = tuple(c + x for c, x in zip(cmd, trim, strict=True))
+                n = _norm(target)
+                ap.target_direction = tuple(x / n for x in target)
+            else:
+                ap.target_direction = cmd
+            last_t = t
             if u != last_u:
                 ctrl.throttle = u
                 last_u = u
@@ -264,6 +345,9 @@ def fly_in_game(
             pass
     return {
         "craft": craft,
+        "ut0": t0,
+        "hour_angle_deg": hour_angle,
+        "trim": use_trim,
         "mass_pad_t": mass_pad,
         "alt_pad_m": alt_pad,
         "parts": parts,
@@ -379,11 +463,27 @@ def summarize(run: dict) -> str:
     return "\n".join(lines)
 
 
+def air_offset_k(game: dict) -> float:
+    """The game's pad air-temperature offset for this flight: from the recorded sun hour angle,
+    or (older recordings) from the temperature the game logged on the pad."""
+    if game.get("hour_angle_deg") is not None:
+        return surface_offset_k(game["hour_angle_deg"])
+    first = game["samples"][0]
+    alt = first["alt_m"]
+    return (first["temp_k"] - kerbin_pressure_temperature(alt)[1]) / sun_mult(alt)
+
+
 def simulate_against(run: dict) -> None:
     rocket, t_end = run["rocket"], run["t_end"]
-    alt0 = run["games"][0].get("alt_pad_m")
+    first = run["games"][0]
     run["sim_track"] = fly_program(
-        rocket, run["program"], attitude="track", t_end=t_end, sample_dt=0.1, launch_alt_m=alt0
+        rocket,
+        run["program"],
+        attitude="track",
+        t_end=t_end,
+        sample_dt=0.1,
+        launch_alt_m=first.get("alt_pad_m"),
+        temp_offset_k=air_offset_k(first),
     )
     run["sim_exact"] = [
         fly_program(
@@ -393,6 +493,7 @@ def simulate_against(run: dict) -> None:
             t_end=g["samples"][-1]["t"],
             sample_dt=0.1,
             launch_alt_m=g.get("alt_pad_m"),
+            temp_offset_k=air_offset_k(g),
         )
         for g in run["games"]
     ]
@@ -420,10 +521,13 @@ def cmd_run(args: argparse.Namespace) -> None:
         print(
             f"--- {args.craft} / {args.program}: game run {i + 1}/{args.repeats} ({t_end:.0f} s of flight)"
         )
-        game = fly_in_game(conn, args.craft, n_stages, prog, t_end, args.log_dt)
-        print(
-            f"    ended: {game['end']} after {game['samples'][-1]['t']:.1f} s, {len(game['samples'])} samples"
+        game = fly_in_game(
+            conn, args.craft, n_stages, prog, t_end, args.log_dt, use_trim=not args.no_trim
         )
+        last_t = game["samples"][-1]["t"] if game["samples"] else 0.0
+        print(f"    ended: {game['end']} after {last_t:.1f} s, {len(game['samples'])} samples")
+        if not game["samples"]:
+            raise SystemExit("no samples logged: stopping (see 'ended' above)")
         run["games"].append(game)
         # Save after every flight so finished runs survive a later failure.
         path.write_text(json.dumps(run), encoding="utf-8")
@@ -467,6 +571,9 @@ def main() -> None:
         if name == "run":
             p.add_argument("--repeats", type=int, default=1)
             p.add_argument("--log-dt", type=float, default=0.1, help="game seconds between samples")
+            p.add_argument(
+                "--no-trim", action="store_true", help="plain kRPC autopilot (no pointing trim)"
+            )
     c = sub.add_parser("compare")
     c.add_argument("file")
     c.add_argument("--resim", action="store_true", help="re-run the sim side with the current code")

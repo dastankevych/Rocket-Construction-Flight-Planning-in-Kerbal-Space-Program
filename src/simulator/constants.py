@@ -151,6 +151,82 @@ KSP_DRAG_CURVES: dict[str, tuple[tuple[float, float, float, float], ...]] = {
     ),
 }
 
+# KSP 1.12.5 Physics.cfg lift: global multipliers and the LIFTING_SURFACE curve sets "Default"
+# (fins) and "BodyLift" (every other part). Lift curves take sin(AoA), Mach curves take Mach.
+KSP_LIFT_GLOBALS: dict[str, float] = {
+    "LIFT_MULTIPLIER": 0.036,  # liftMultiplier (lifting surfaces)
+    "LIFT_DRAG_MULTIPLIER": 0.015,  # liftDragMultiplier (lifting-surface drag)
+    "BODY_LIFT_MULTIPLIER": 18.0,  # bodyLiftMultiplier (non-lifting parts)
+    "FIN_DEFLECTION_LIFT_COEFF": 0.12,  # Basic Fin ModuleLiftingSurface.deflectionLiftCoeff
+}
+KSP_LIFT_CURVES: dict[str, tuple[tuple[float, float, float, float], ...]] = {
+    "Default.lift": (
+        (0.0, 0.0, 0.0, 1.965926),
+        (0.258819, 0.5114774, 1.990092, 1.905806),
+        (0.5, 0.9026583, 0.7074468, -0.7074468),
+        (0.7071068, 0.5926583, -2.087948, -1.990095),
+        (1.0, 0.0, -2.014386, -2.014386),
+    ),
+    "Default.liftMach": (
+        (0.0, 1.0, 0.0, 0.0),
+        (0.3, 0.5, -1.671345, -0.8273422),
+        (1.0, 0.125, -0.0005291355, -0.02625772),
+        (5.0, 0.0625, 0.0, 0.0),
+        (25.0, 0.05, 0.0, 0.0),
+    ),
+    "Default.drag": (
+        (0.0, 0.01, 0.0, 0.0),
+        (0.3420201, 0.06, 0.1750731, 0.1750731),
+        (0.5, 0.24, 2.60928, 2.60928),
+        (0.7071068, 1.7, 3.349777, 3.349777),
+        (1.0, 2.4, 1.387938, 0.0),
+    ),
+    "Default.dragMach": (
+        (0.0, 0.35, 0.0, -0.8463008),
+        (0.15, 0.125, 0.0, 0.0),
+        (0.9, 0.275, 0.541598, 0.541598),
+        (1.1, 0.75, 0.0, 0.0),
+        (1.4, 0.4, -0.3626955, -0.3626955),
+        (1.6, 0.35, -0.1545923, -0.1545923),
+        (2.0, 0.3, -0.09013031, -0.09013031),
+        (5.0, 0.22, 0.0, 0.0),
+        (25.0, 0.3, 0.0006807274, 0.0),
+    ),
+    "BodyLift.lift": (
+        (0.0, 0.0, 0.0, 1.975376),
+        (0.309017, 0.5877852, 1.565065, 1.565065),
+        (0.5877852, 0.9510565, 0.735902, 0.735902),
+        (0.7071068, 1.0, 0.0, 0.0),
+        (0.8910065, 0.809017, -2.70827, -2.70827),
+        (1.0, 0.0, -11.06124, 0.0),
+    ),
+    "BodyLift.liftMach": (
+        (0.3, 0.167, 0.0, 0.0),
+        (0.8, 0.167, 0.0, -0.3904104),
+        (1.0, 0.125, -0.0005291355, -0.02625772),
+        (5.0, 0.0625, 0.0, 0.0),
+        (25.0, 0.05, 0.0, 0.0),
+    ),
+}
+# Body lift beyond the curves above, measured in KSP 1.12 with kRPC's
+# simulate_aerodynamic_force_at on six test rockets (krpc_calibrate.py lift): the normal force is
+# BODY_LIFT_MULTIPLIER * q * liftMach(M) * area * lift(sin a) * sin a * shape(a), perpendicular to
+# the airflow. `shape` (AoA deg -> factor) is the measured fall-off of that product.
+BODY_LIFT_AOA_SHAPE: tuple[tuple[float, float], ...] = (
+    (0.0, 1.0),
+    (2.0, 0.9998),
+    (4.0, 0.9931),
+    (6.0, 0.9841),
+    (8.0, 0.9738),
+    (10.0, 0.9623),
+    (15.0, 0.9292),
+    (20.0, 0.8912),
+    (30.0, 0.8137),
+    (45.0, 0.6648),
+    (60.0, 0.4703),
+    (90.0, 0.0),
+)
+
 # Launch site: Kerbal Space Center launchpad (KSP stock values).
 KSC_LAUNCH_SITE: dict[str, float] = {
     "LATITUDE_DEG": -0.0972,       # KSC launchpad latitude, deg
@@ -173,6 +249,8 @@ SIM_PARAMS: dict[str, float] = {
     "RING_MIN_AREA_M2": 0.1,             # Smaller diameter steps between stack parts are ignored
     "DEFAULT_STACK_AREA_M2": 1.2,        # Frontal area when no tank defines it (1.25m payload)
     "CN_ALPHA_PER_RAD": 2.0,             # Slender-body normal-force slope (per radian of AoA)
+    "BODY_LIFT_AREA_PER_SIDE": 0.83,     # calib: KSP body-lift area per m^2 of stack side face
+    "BODY_LIFT_AREA_PER_RADIAL_SIDE": 0.6,  # calib: same for radial parts (partly occluded)
     # --- Guidance (MechJeb/kRPC-like autopilot) ---
     "MAX_Q_ZONE_PA": 10_000.0,           # calib: q above which max_q_throttle_pct applies, Pa
     "SLEW_RATE_DPS": 5.0,                # calib: slew rate with gimbal/REACTION_WHEEL, deg/s

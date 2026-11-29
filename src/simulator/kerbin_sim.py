@@ -4,8 +4,12 @@ Flight model
 ------------
 * 3D translational dynamics in the Kerbin-centred inertial frame, RK4, point-mass gravity,
   rotating atmosphere (drag acts on surface-relative velocity, launch gets the 175 m/s spin).
-* KSP engine model (fixed mass flow, pressure-dependent Isp/thrust), SRBs, decoupler staging.
-* Drag F = q * Cd(Mach) * A with transonic drag rise, nosecone and fin effects.
+* KSP engine model (fixed mass flow, Isp/thrust on the game's own atmosphereCurve shape), SRBs,
+  decoupler staging.
+* KSP 1.12 aerodynamics: stock drag cubes and Physics.cfg drag curves; body lift on every part and
+  lifting-surface lift/drag on fins (aero.py), checked against the game's own aero model.
+* The game's air at the pad: KSP's pressure curve and its sun-warmed temperature
+  (atmosphere.kerbin_air; `hour_angle_deg` picks the launch time, default the daily mean).
 * Autopilot executes `<flight_plan>` like MechJeb's ascent guidance + node executor:
   - vertical climb, pitch kick of `initial_pitch_deg` at `gravity_turn_start_m`;
   - gravity turn: pitch follows prograde, heading steers into the plane whose inertial azimuth at
@@ -18,7 +22,8 @@ Flight model
   (ERR_NO_CONTROL). Peak G (proper acceleration, like KSP's G-meter) is measured and reported
   but never ends a flight: KSP has no G-limit. A finless stack survives only
   turns that keep q*AoA small; symmetric fins (x3+) on the bottom stage make it weathervane.
-* Known simplifications: no part geometry (CoM/CoP), no heating, no lift, single ORBIT milestone.
+* Known simplifications: no part geometry (CoM/CoP) or roll (fins act as their roll average),
+  attitude is kinematic (slew-rate limited, no torques), no heating, single ORBIT milestone.
 
 Entry point: `simulate_mission(mission, rocket, flight_plan) -> SimResult`.
 """
@@ -30,8 +35,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from simulator.aero import DRAG_FORCE_SCALE, area_drag, pseudo_reynolds_multiplier
-from simulator.atmosphere import density_and_sound, pressure_atm
+from simulator.aero import (
+    DRAG_FORCE_SCALE,
+    area_drag,
+    lift_coefficients,
+    lift_mach_factors,
+    pseudo_reynolds_multiplier,
+)
+from simulator.atmosphere import KerbinAir, kerbin_air
 from simulator.constants import KERBIN_CONSTANTS, KSC_LAUNCH_SITE, SIM_PARAMS
 from simulator.mission import (
     DesignError,
@@ -135,22 +146,49 @@ class _Abort(Exception):
 
 
 # ============================================================================= dynamics
-# Drag state held fixed over a step: (cos AoA, sin AoA, tip table, tail table, side table).
-Weights = tuple[float, float, list[float], list[float], list[float]]
+# Aero state held fixed over a step: (cos AoA, sin AoA, tip / tail / side drag tables, nose
+# direction, body-lift, fin-normal and fin-profile factors from aero.lift_coefficients, the
+# air's density-and-sound lookup).
+Weights = tuple[
+    float, float, list[float], list[float], list[float], Vec3, float, float, float, Any
+]
 
 
-def _drag_kn_per_q_speed(rho: float, speed: float, sound: float, weights: Weights) -> float:
-    """KSP stock drag force divided by (0.5 * rho * v): F = 0.5 rho v^2 * this / v, in kN*s/m."""
-    cos_a, sin_a, tip, tail, side = weights
-    area = area_drag(speed / sound, cos_a, sin_a, tip, tail, side)
-    return area * pseudo_reynolds_multiplier(rho * speed) * DRAG_FORCE_SCALE
+def _aero_kn(
+    vsx: float, vsy: float, vsz: float, sp: float, rho: float, sound: float, weights: Weights
+) -> Vec3:
+    """KSP aerodynamic force for airflow velocity vs (speed sp > 0), kN: drag-cube drag along
+    -vs, body lift and fin lift perpendicular to it toward the nose, fin drag along -vs."""
+    cos_a, sin_a, tip, tail, side, att, body_k, fin_k, prof_k, _air = weights
+    mach = sp / sound
+    q = 0.5 * rho * sp * sp
+    drag = (
+        q
+        * area_drag(mach, cos_a, sin_a, tip, tail, side)
+        * pseudo_reynolds_multiplier(rho * sp)
+        * DRAG_FORCE_SCALE
+    )
+    lift = 0.0
+    if body_k > 0.0 or fin_k > 0.0 or prof_k > 0.0:
+        blm, flm, fdm = lift_mach_factors(mach)
+        normal = q * fin_k * flm  # fins: force along their normal -> lift and induced drag
+        drag += normal * sin_a + q * prof_k * fdm
+        lift = q * body_k * blm + normal * abs(cos_a)
+    inv = 1.0 / sp
+    ux, uy, uz = vsx * inv, vsy * inv, vsz * inv
+    fx, fy, fz = -drag * ux, -drag * uy, -drag * uz
+    if lift > 0.0:
+        d = att[0] * ux + att[1] * uy + att[2] * uz
+        px, py, pz = att[0] - d * ux, att[1] - d * uy, att[2] - d * uz
+        pn = math.sqrt(px * px + py * py + pz * pz)
+        if pn > 1e-9:
+            k = lift / pn
+            fx, fy, fz = fx + k * px, fy + k * py, fz + k * pz
+    return fx, fy, fz
 
 
 def _accel(r: Vec3, v: Vec3, m: float, thrust: Vec3, weights: Weights) -> Vec3:
-    """Total acceleration (gravity + drag + thrust), m/s^2. Forces in kN, mass in t.
-
-    `weights` are the drag-cube face weights for the current attitude (see aero.face_weights).
-    """
+    """Total acceleration (gravity + aerodynamics + thrust), m/s^2. Forces in kN, mass in t."""
     rx, ry, rz = r
     rn2 = rx * rx + ry * ry + rz * rz
     rn = math.sqrt(rn2)
@@ -158,16 +196,16 @@ def _accel(r: Vec3, v: Vec3, m: float, thrust: Vec3, weights: Weights) -> Vec3:
     ax, ay, az = k * rx, k * ry, k * rz
     alt = rn - R_KERBIN
     if alt < ATM_HEIGHT:
-        rho, sound = density_and_sound(alt)
+        rho, sound = weights[9](alt)
         vsx = v[0] + OMEGA_KERBIN * ry
         vsy = v[1] - OMEGA_KERBIN * rx
         vsz = v[2]
         sp = math.sqrt(vsx * vsx + vsy * vsy + vsz * vsz)
-        if sp > 0.0:
-            f = -0.5 * rho * sp * _drag_kn_per_q_speed(rho, sp, sound, weights) / m
-            ax += f * vsx
-            ay += f * vsy
-            az += f * vsz
+        if sp > 0.0 and rho > 0.0:
+            fx, fy, fz = _aero_kn(vsx, vsy, vsz, sp, rho, sound, weights)
+            ax += fx / m
+            ay += fy / m
+            az += fz / m
     return (ax + thrust[0] / m, ay + thrust[1] / m, az + thrust[2] / m)
 
 
@@ -198,8 +236,15 @@ class _Flight:
     """One flight: mutable state + phase logic. Use `simulate_mission` instead of this class."""
 
     def __init__(
-        self, vehicle: Vehicle, plan: FlightPlan, mission: Mission, dt: float, record: bool
+        self,
+        vehicle: Vehicle,
+        plan: FlightPlan,
+        mission: Mission,
+        dt: float,
+        record: bool,
+        air: KerbinAir | None = None,
     ) -> None:
+        self.air = air or kerbin_air()  # the game's air at the pad (default: daily mean)
         self.veh = vehicle
         self.plan = plan
         self.mission = mission
@@ -342,8 +387,8 @@ class _Flight:
         rn = v_norm(r)
         alt = rn - R_KERBIN
         up = (r[0] / rn, r[1] / rn, r[2] / rn)
-        rho, sound = density_and_sound(alt)
-        p_atm = pressure_atm(alt)
+        rho, sound = self.air.density_and_sound(alt)
+        p_atm = self.air.pressure_atm(alt)
         vs = surface_velocity(r, v)
         speed = v_norm(vs)
         q = 0.5 * rho * speed * speed
@@ -436,12 +481,18 @@ class _Flight:
         # --- forces and the G-meter (proper acceleration = non-gravitational force / mass)
         m = veh.mass_t
         a_rad = math.radians(aoa)  # AoA exposes the long side faces
-        weights = (math.cos(a_rad), math.sin(a_rad), *veh.drag_tables())
+        body_area, n_fins = veh.lift_geometry()
+        weights = (
+            math.cos(a_rad),
+            math.sin(a_rad),
+            *veh.drag_tables(),
+            self.att,
+            *lift_coefficients(aoa, body_area, n_fins),
+            self.air.density_and_sound,
+        )
         thrust_vec = v_scale(self.att, thrust)
         if speed > 0.0 and rho > 0.0:
-            drag_vec = v_scale(
-                vs, -0.5 * rho * speed * _drag_kn_per_q_speed(rho, speed, sound, weights)
-            )
+            drag_vec = _aero_kn(vs[0], vs[1], vs[2], speed, rho, sound, weights)
         else:
             drag_vec = (0.0, 0.0, 0.0)
         g_load = v_norm(v_add(thrust_vec, drag_vec)) / (m * G0)
@@ -511,7 +562,7 @@ class _Flight:
     def _launch_checks(self) -> None:
         r = self.r
         rn = v_norm(r)
-        thrust, *_ = self.veh.propulsion(pressure_atm(self.alt), 1.0)
+        thrust, *_ = self.veh.propulsion(self.air.pressure_atm(self.alt), 1.0)
         weight = self.veh.mass_t * MU / (rn * rn)
         self.launch_twr = thrust / weight
         if self.launch_twr < 1.0:
@@ -562,7 +613,7 @@ class _Flight:
 
             # Throttle law: Max-Q limit, taper into target Ap, MECO, re-light if drag lowers Ap.
             ap = apoapsis_altitude(r, v)
-            q = 0.5 * density_and_sound(alt)[0] * v_dot(vs, vs)
+            q = 0.5 * self.air.density_and_sound(alt)[0] * v_dot(vs, vs)
             throttle = maxq_throttle if q >= SIM_PARAMS["MAX_Q_ZONE_PA"] else 1.0
             margin = SIM_PARAMS["AP_RESUME_MARGIN_M"] if meco else 0.0
             if ap >= target_ap - margin:
@@ -756,6 +807,7 @@ def simulate_mission(
     *,
     dt: float | None = None,
     record_telemetry: bool = True,
+    hour_angle_deg: float | None = None,
 ) -> SimResult:
     """Fly `rocket` with `flight_plan` against `mission` and grade the outcome.
 
@@ -765,6 +817,10 @@ def simulate_mission(
     Error priority in `error_code`: invalid design > pre-flight constraint violations
     (ERR_BUDGET, ERR_MASS_LIMIT) > first fatal flight error > orbit mismatch. All violations
     found are listed in `violations`; the flight is always simulated if the design is valid.
+
+    `hour_angle_deg` is the sun's hour angle at the pad at launch (0 = local noon): KSP warms the
+    low atmosphere with the sun (17-26 K over a day), which changes air density by up to ~3%.
+    None uses the daily mean.
     """
     mission = parse_mission(mission)
     try:
@@ -786,7 +842,14 @@ def simulate_mission(
         violations.append("ERR_MASS_LIMIT")
         details.append(f"Launch mass {start_mass:.2f} t > limit {c.max_start_mass_t:.2f} t")
 
-    flight = _Flight(vehicle, plan, mission, dt or SIM_PARAMS["DT_S"], record_telemetry)
+    flight = _Flight(
+        vehicle,
+        plan,
+        mission,
+        dt or SIM_PARAMS["DT_S"],
+        record_telemetry,
+        kerbin_air(hour_angle_deg),
+    )
     flight_error: str | None = None
     orbit: OrbitalElements | None = None
     status = "FAILED"

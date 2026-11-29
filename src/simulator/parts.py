@@ -25,6 +25,7 @@ class PartSpec:
     thrust_vac: float = 0.0
     isp_asl: float = 0.0
     isp_vac: float = 0.0
+    isp_zero_atm: float = 0.0  # pressure (atm) of the atmosphereCurve's last key (Isp 0.001)
     cost: int = 0
     drag_area: float = 0.0
     gimbal_deg: float = 0.0
@@ -34,6 +35,39 @@ class PartSpec:
     @property
     def fuel_mass(self) -> float:
         return round(self.m_wet - self.m_dry, 6)
+
+    def isp_at(self, p_atm: float) -> float:
+        """Isp (s) at ambient pressure, as KSP evaluates the engine's atmosphereCurve.
+
+        The stock curve has keys (0, isp_vac), (1, isp_asl), (isp_zero_atm, 0.001) without
+        tangents, so Unity smooths them: an interior key takes the mean of its two neighbouring
+        slopes, an end key the slope of its one segment (fits the game's in-flight thrust within
+        0.06 s of Isp; a straight line between vacuum and sea level is off by up to 1.6 s).
+        """
+        vac, asl = self.isp_vac, self.isp_asl
+        if p_atm <= 0.0:
+            return vac
+        m01 = asl - vac
+        if self.isp_zero_atm <= 1.0:  # no third key known: linear
+            return max(0.001, vac + m01 * p_atm)
+        span = self.isp_zero_atm - 1.0
+        m12 = (0.001 - asl) / span
+        t1 = 0.5 * (m01 + m12)
+        if p_atm <= 1.0:
+            x, y0, y1, a, b, dt = p_atm, vac, asl, m01, t1, 1.0
+        elif p_atm < self.isp_zero_atm:
+            x, y0, y1, a, b, dt = (p_atm - 1.0) / span, asl, 0.001, t1, m12, span
+        else:
+            return 0.001
+        x2 = x * x
+        x3 = x2 * x
+        return max(
+            0.001,
+            (2 * x3 - 3 * x2 + 1) * y0
+            + (x3 - 2 * x2 + x) * dt * a
+            + (-2 * x3 + 3 * x2) * y1
+            + (x3 - x2) * dt * b,
+        )
 
 
 # Canonical catalog of base KSP parts (symmetry/multiplicity is specified separately via SYM_X*).
@@ -100,6 +134,7 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         thrust_vac=60.0,
         isp_asl=85.0,
         isp_vac=345.0,
+        isp_zero_atm=3.0,
         gimbal_deg=4.0,
         cost=390,
         throttleable=True,
@@ -115,6 +150,7 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         thrust_vac=215.0,
         isp_asl=250.0,
         isp_vac=320.0,
+        isp_zero_atm=6.0,
         gimbal_deg=3.0,
         cost=1200,
         throttleable=True,
@@ -130,6 +166,7 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         thrust_vac=240.0,
         isp_asl=265.0,
         isp_vac=310.0,
+        isp_zero_atm=7.0,
         gimbal_deg=0.0,
         cost=1100,
         throttleable=True,
@@ -145,6 +182,7 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         thrust_vac=650.0,
         isp_asl=280.0,
         isp_vac=320.0,
+        isp_zero_atm=6.0,
         gimbal_deg=2.0,
         cost=5300,
         throttleable=True,
@@ -160,6 +198,7 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         thrust_vac=1500.0,
         isp_asl=285.0,
         isp_vac=310.0,
+        isp_zero_atm=9.0,
         gimbal_deg=2.0,
         cost=13000,
         throttleable=True,
@@ -176,6 +215,7 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         thrust_vac=192.0,
         isp_asl=140.0,
         isp_vac=165.0,
+        isp_zero_atm=6.0,
         cost=200,
         drag_area=1.2,
         throttleable=False,
@@ -191,6 +231,7 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         thrust_vac=227.0,
         isp_asl=170.0,
         isp_vac=195.0,
+        isp_zero_atm=7.0,
         cost=400,
         drag_area=1.2,
         throttleable=False,
@@ -206,6 +247,7 @@ KSP_PARTS_CATALOG: dict[str, PartSpec] = {
         thrust_vac=300.0,
         isp_asl=175.0,
         isp_vac=210.0,
+        isp_zero_atm=6.0,
         cost=850,
         drag_area=1.2,
         throttleable=False,
@@ -588,8 +630,12 @@ def parse_stage_tokens(tokens: list[str]) -> ParsedStageSummary:
     twr_asl = (thrust_asl / (m_wet * g0)) if m_wet > 0.0 else 0.0
     twr_vac = (thrust_vac / (m_wet * g0)) if m_wet > 0.0 else 0.0
     g_max = (thrust_vac / (m_dry * g0)) if m_dry > 0.0 else 0.0
-    dv_vac = (isp_vac * g0 * math.log(m_wet / m_dry)) if (m_wet > m_dry > 0.0 and isp_vac > 0.0) else 0.0
-    dv_asl = (isp_asl * g0 * math.log(m_wet / m_dry)) if (m_wet > m_dry > 0.0 and isp_asl > 0.0) else 0.0
+    dv_vac = (
+        (isp_vac * g0 * math.log(m_wet / m_dry)) if (m_wet > m_dry > 0.0 and isp_vac > 0.0) else 0.0
+    )
+    dv_asl = (
+        (isp_asl * g0 * math.log(m_wet / m_dry)) if (m_wet > m_dry > 0.0 and isp_asl > 0.0) else 0.0
+    )
 
     return ParsedStageSummary(
         items=tuple(grouped),

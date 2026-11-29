@@ -64,6 +64,7 @@ class PartSpec:
     body_lift_mult: float = 1.0
     is_radial_decoupler: bool = False
     is_rcs: bool = False
+    radial_mount: str = ""  # radial parts: "upright" (side node) or "base" (lies on its side)
     drag_cube: DragCube | None = None
     drag_cube_shrouded: DragCube | None = None
     drag_cube_procedural: bool = False
@@ -172,6 +173,7 @@ def _load_parts_catalog() -> dict[str, PartSpec]:
             body_lift_mult=float(item.get("body_lift_mult", 1.0)),
             is_radial_decoupler=bool(item.get("is_radial_decoupler", False)),
             is_rcs=bool(item.get("is_rcs", False)),
+            radial_mount=str(item.get("radial_mount", "")),
             drag_cube=_parse_drag_cube(raw_dc) if raw_dc is not None else None,
             drag_cube_shrouded=_parse_drag_cube(raw_dcs) if raw_dcs is not None else None,
             drag_cube_procedural=bool(item.get("drag_cube_procedural", False)),

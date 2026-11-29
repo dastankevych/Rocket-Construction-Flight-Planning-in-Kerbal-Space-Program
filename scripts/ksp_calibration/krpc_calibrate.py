@@ -783,9 +783,9 @@ def circularize(sc, vessel, body, target_alt: float, events: list, t0: float) ->
 
 def _fleet() -> dict:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from test_fleet import FLEET, ZOO
+    from test_fleet import FLEET, ZOO, ZOO_EXPANDED
 
-    return {**FLEET, **ZOO}
+    return {**FLEET, **ZOO, **ZOO_EXPANDED}
 
 
 def cmd_fly(args: argparse.Namespace) -> None:

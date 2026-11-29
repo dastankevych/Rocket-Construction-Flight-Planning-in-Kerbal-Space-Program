@@ -13,6 +13,7 @@ curves and the payload command parts. Without an argument the install is found a
 from __future__ import annotations
 
 import importlib.util
+import math
 import re
 import sys
 from pathlib import Path
@@ -324,6 +325,16 @@ def check_control(parts: dict[str, dict]) -> tuple[list[str], list[str]]:
             ):
                 if not _close(game, getattr(spec, field), 1e-4):
                     issues.append(f"{token}.{field}: catalog {getattr(spec, field)} vs KSP {game}")
+        if spec.attach_mode == "radial":  # side node -> upright; base node -> lies on its side
+            att_raw = value(part, "node_attach")
+            mount = "upright"
+            if att_raw:
+                att = floats(att_raw)
+                off = math.hypot(att[0], att[2]) * _node_scale(part)
+                if off < 1e-3 and len(att) >= 6 and abs(att[4]) >= 0.7:
+                    mount = "base"
+            if mount != spec.radial_mount:
+                issues.append(f"{token}.radial_mount: catalog {spec.radial_mount!r} vs KSP {mount!r}")
         blm = value(part, "bodyLiftMultiplier")
         unattached = (
             value(part, "bodyLiftOnlyUnattachedLift", "False") or "False"

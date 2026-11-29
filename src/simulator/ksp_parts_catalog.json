@@ -32,6 +32,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -94,6 +95,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -156,6 +158,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -218,6 +221,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -280,6 +284,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -342,6 +347,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.25,
@@ -432,6 +438,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -522,6 +529,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -612,6 +620,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -702,6 +711,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -792,6 +802,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.246,
@@ -854,6 +865,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.246,
@@ -916,6 +928,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.432,
@@ -978,6 +991,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.217,
@@ -1040,6 +1054,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0258,
@@ -1102,6 +1117,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3063,
@@ -1164,6 +1180,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -1226,6 +1243,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.27,
@@ -1288,6 +1306,7 @@
     "body_lift_mult": 0.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.2765,
@@ -1350,6 +1369,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -1412,6 +1432,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.3194,
@@ -1474,6 +1495,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.3018,
@@ -1536,6 +1558,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.9252,
@@ -1598,6 +1621,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.732,
@@ -1660,6 +1684,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.764,
@@ -1722,6 +1747,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.774,
@@ -1784,6 +1810,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.757,
@@ -1846,6 +1873,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.768,
@@ -1908,6 +1936,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.73,
@@ -1970,6 +1999,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.73,
@@ -2032,6 +2062,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.73,
@@ -2094,6 +2125,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -2156,6 +2188,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -2218,6 +2251,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -2280,6 +2314,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -2342,6 +2377,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -2404,6 +2440,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         11.0,
@@ -2466,6 +2503,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         10.92,
@@ -2528,6 +2566,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         10.92,
@@ -2590,6 +2629,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         11.0,
@@ -2652,6 +2692,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         19.41,
@@ -2714,6 +2755,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         19.6,
@@ -2776,6 +2818,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         19.87,
@@ -2838,6 +2881,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         19.84,
@@ -2900,6 +2944,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         19.41,
@@ -2962,6 +3007,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         27.73,
@@ -3024,6 +3070,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -3086,6 +3133,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -3148,6 +3196,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -3210,6 +3259,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1366,
@@ -3272,6 +3322,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -3334,6 +3385,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.223,
@@ -3396,6 +3448,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1165,
@@ -3458,6 +3511,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -3520,6 +3574,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.4102,
@@ -3582,6 +3637,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.4074,
@@ -3644,6 +3700,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -3706,6 +3763,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.334,
@@ -3768,6 +3826,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.137,
@@ -3830,6 +3889,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.0682,
@@ -3892,6 +3952,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0251,
@@ -3954,6 +4015,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.077,
@@ -4016,6 +4078,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -4106,6 +4169,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1233,
@@ -4168,6 +4232,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.2091,
@@ -4230,6 +4295,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -4292,6 +4358,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.5936,
@@ -4354,6 +4421,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.095,
@@ -4476,6 +4544,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.123,
@@ -4566,6 +4635,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.2125,
@@ -4657,6 +4727,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.73,
@@ -4747,6 +4818,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.73,
@@ -4837,6 +4909,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.142,
@@ -4927,6 +5000,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.872,
@@ -5017,6 +5091,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         6.847,
@@ -5079,6 +5154,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -5169,6 +5245,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.852,
@@ -5259,6 +5336,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.87,
@@ -5349,6 +5427,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         11.03,
@@ -5439,6 +5518,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         12.47,
@@ -5501,6 +5581,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -5563,6 +5644,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -5625,6 +5707,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.801,
@@ -5687,6 +5770,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.776,
@@ -5749,6 +5833,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         5.184,
@@ -5811,6 +5896,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         9.681,
@@ -5873,6 +5959,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.023,
@@ -5935,6 +6022,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.037,
@@ -5997,6 +6085,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.6414,
@@ -6059,6 +6148,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.2378,
@@ -6121,6 +6211,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3945,
@@ -6183,6 +6274,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.2805,
@@ -6245,6 +6337,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.4086,
@@ -6307,6 +6400,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.832,
@@ -6369,6 +6463,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.398,
@@ -6431,6 +6526,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         5.261,
@@ -6493,6 +6589,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.965,
@@ -6555,6 +6652,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.823,
@@ -6617,6 +6715,7 @@
     "body_lift_mult": 0.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -6679,6 +6778,7 @@
     "body_lift_mult": 0.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.645,
@@ -6741,6 +6841,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.73,
@@ -6803,6 +6904,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.449,
@@ -6865,6 +6967,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.449,
@@ -6927,6 +7030,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.449,
@@ -6989,6 +7093,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.214,
@@ -7051,6 +7156,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         5.159,
@@ -7113,6 +7219,7 @@
     "body_lift_mult": 0.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.907,
@@ -7175,6 +7282,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         5.342,
@@ -7237,6 +7345,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.973,
@@ -7299,6 +7408,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.004,
@@ -7361,6 +7471,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.0611,
@@ -7423,6 +7534,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.2208,
@@ -7485,6 +7597,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         1.469,
@@ -7547,6 +7660,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.0798,
@@ -7609,6 +7723,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.2402,
@@ -7671,6 +7786,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.7753,
@@ -7733,6 +7849,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         3.107,
@@ -7795,6 +7912,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         6.988,
@@ -7857,6 +7975,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.006,
@@ -7919,6 +8038,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0272,
@@ -7981,6 +8101,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0391,
@@ -8043,6 +8164,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0401,
@@ -8105,6 +8227,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1057,
@@ -8167,6 +8290,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1057,
@@ -8229,6 +8353,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1949,
@@ -8291,6 +8416,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1444,
@@ -8353,6 +8479,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.5554,
@@ -8415,6 +8542,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.3437,
@@ -8477,6 +8605,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1034,
@@ -8539,6 +8668,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.0185,
@@ -8601,6 +8731,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0784,
@@ -8663,6 +8794,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.3561,
@@ -8725,6 +8857,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.062,
@@ -8787,6 +8920,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -8849,6 +8983,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1638,
@@ -8911,6 +9046,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -8973,6 +9109,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.872,
@@ -9035,6 +9172,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0026,
@@ -9097,6 +9235,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0194,
@@ -9159,6 +9298,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0191,
@@ -9221,6 +9361,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0219,
@@ -9283,6 +9424,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.0758,
@@ -9345,6 +9487,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1493,
@@ -9407,6 +9550,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0784,
@@ -9469,6 +9613,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -9531,6 +9676,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3191,
@@ -9593,6 +9739,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         1.082,
@@ -9655,6 +9802,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.4321,
@@ -9717,6 +9865,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.071,
@@ -9779,6 +9928,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         5.202,
@@ -9841,6 +9991,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.38,
@@ -9903,6 +10054,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.363,
@@ -9965,6 +10117,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.87,
@@ -10027,6 +10180,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         11.0,
@@ -10089,6 +10243,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         19.48,
@@ -10151,6 +10306,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.38,
@@ -10213,6 +10369,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.217,
@@ -10275,6 +10432,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.363,
@@ -10337,6 +10495,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.87,
@@ -10399,6 +10558,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         11.0,
@@ -10461,6 +10621,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         19.48,
@@ -10523,6 +10684,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": true,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0508,
@@ -10585,6 +10747,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": true,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1413,
@@ -10647,6 +10810,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": true,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1055,
@@ -10709,6 +10873,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.363,
@@ -10771,6 +10936,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.2125,
@@ -10834,6 +11000,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.8498,
@@ -10897,6 +11064,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.8498,
@@ -10960,6 +11128,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         10.9121,
@@ -11023,6 +11192,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         19.3993,
@@ -11086,6 +11256,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.323,
@@ -11148,6 +11319,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.029,
@@ -11210,6 +11382,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.214,
@@ -11272,6 +11445,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.936,
@@ -11334,6 +11508,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         1.412,
@@ -11396,6 +11571,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.3522,
@@ -11458,6 +11634,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.281,
@@ -11520,6 +11697,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.643,
@@ -11582,6 +11760,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": true,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0605,
@@ -11644,6 +11823,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": true,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0151,
@@ -11706,6 +11886,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": true,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         0.0457,
@@ -11768,6 +11949,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": true,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0061,
@@ -11830,6 +12012,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": true,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0356,
@@ -11892,6 +12075,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.086,
@@ -11954,6 +12138,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.124,
@@ -12016,6 +12201,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1024,
@@ -12078,6 +12264,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1789,
@@ -12140,6 +12327,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3033,
@@ -12202,6 +12390,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -12264,6 +12453,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -12326,6 +12516,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.73,
@@ -12388,6 +12579,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -12450,6 +12642,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         10.92,
@@ -12512,6 +12705,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         19.41,
@@ -12574,6 +12768,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.338,
@@ -12636,6 +12831,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         3.009,
@@ -12698,6 +12894,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         5.097,
@@ -12760,6 +12957,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         11.29,
@@ -12822,6 +13020,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         20.05,
@@ -12884,6 +13083,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.327,
@@ -12946,6 +13146,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.2125,
@@ -13009,6 +13210,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         5.308,
@@ -13071,6 +13273,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.8498,
@@ -13134,6 +13337,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3031,
@@ -13197,6 +13401,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.3831,
@@ -13259,6 +13464,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         2.804,
@@ -13321,6 +13527,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.982,
@@ -13383,6 +13590,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         10.99,
@@ -13445,6 +13653,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.271,
@@ -13507,6 +13716,7 @@
     "body_lift_mult": 0.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.108,
@@ -13569,6 +13779,7 @@
     "body_lift_mult": 0.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0843,
@@ -13631,6 +13842,7 @@
     "body_lift_mult": 0.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.108,
@@ -13693,6 +13905,7 @@
     "body_lift_mult": 0.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0211,
@@ -13755,6 +13968,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0603,
@@ -13817,6 +14031,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1231,
@@ -13879,6 +14094,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0849,
@@ -13941,6 +14157,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.3396,
@@ -14003,6 +14220,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.5253,
@@ -14065,6 +14283,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0918,
@@ -14127,6 +14346,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1419,
@@ -14189,6 +14409,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.4052,
@@ -14251,6 +14472,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -14313,6 +14535,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         1.213,
@@ -14375,6 +14598,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -14437,6 +14661,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -14499,6 +14724,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         3.022,
@@ -14561,6 +14787,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.414,
@@ -14623,6 +14850,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         6.179,
@@ -14685,6 +14913,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         4.853,
@@ -14747,6 +14976,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         5.051,
@@ -14809,6 +15039,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         5.901,
@@ -14871,6 +15102,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.0668,
@@ -14933,6 +15165,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         0.1901,
@@ -14995,6 +15228,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "upright",
     "drag_cube": {
       "top": [
         1.741,
@@ -15057,6 +15291,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.0904,
@@ -15119,6 +15354,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.0183,
@@ -15181,6 +15417,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "",
     "drag_cube": {
       "top": [
         0.1538,
@@ -15243,6 +15480,7 @@
     "body_lift_mult": 1.0,
     "is_radial_decoupler": false,
     "is_rcs": false,
+    "radial_mount": "base",
     "drag_cube": {
       "top": [
         1.165,

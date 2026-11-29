@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_fleet import FLEET, ZOO
+from test_fleet import FLEET, ZOO, ZOO_EXPANDED
 
 from demo.craft_export import KspInstall, craft_name, rocket_to_craft
 from demo.ksp_files import DEFAULT_KSP, children, parse_confignode, value
@@ -93,7 +93,7 @@ def main() -> None:
 
     predictions = {}
     print(f"{'craft':16s} {'sim verdict':28s} {'max G':>6} {'max Q kPa':>9}  parts")
-    for name, (desc, rocket, plan, mission, expected) in {**FLEET, **ZOO}.items():
+    for name, (desc, rocket, plan, mission, expected) in {**FLEET, **ZOO, **ZOO_EXPANDED}.items():
         assert re.fullmatch(r"KSP(SIM|ZOO)_[A-Z0-9_]+", name)
         text = rocket_to_craft(rocket, name, ksp, desc)
         problems = validate_craft(text, ksp)
@@ -122,7 +122,7 @@ def main() -> None:
         )
         print(f"{name:16s} {verdict:28s} {res.max_g:6.2f} {res.max_q_pa / 1000:9.1f}  {n_parts}")
     (OUT / "predictions.json").write_text(json.dumps(predictions, indent=1), encoding="utf-8")
-    print(f"\nwrote {len(FLEET) + len(ZOO)} crafts to {OUT}" + (f" and {vab}" if vab else ""))
+    print(f"\nwrote {len(FLEET) + len(ZOO) + len(ZOO_EXPANDED)} crafts to {OUT}" + (f" and {vab}" if vab else ""))
 
 
 if __name__ == "__main__":

@@ -93,6 +93,43 @@ print(format_flight_log(result))                       # event-driven лог д�
 
 `SimResult` содержит `status` (`ORBIT` / `ORBIT_MISMATCH` / `FAILED` / `INVALID`), первый код ошибки `error_code`, все нарушения `violations`, итоговую орбиту, `max_g`, `max_q`, стоимость, стартовую массу, остаток `dV`, события и телеметрию. Тесты: `pytest tests/test_kerbin_sim.py`.
 
+### Запуск на кластере без игры (`simulator.batch`)
+
+Симулятору не нужны ни KSP, ни сторонние пакеты: все данные игры (drag-кубы, кривые `Physics.cfg`, каталог) уже лежат в `src/simulator`. Достаточно Python ≥ 3.10 и папки `src` (она уже есть в Docker-образе). Скорость: ~55 мс на полёт до орбиты в одном потоке, ~190 полётов/с на 16 ядрах.
+
+```bash
+# JSONL -> JSONL на всех ядрах ноды (число процессов: --workers или KERBIN_SIM_WORKERS)
+PYTHONPATH=src python -m simulator.batch run answers.jsonl results.jsonl
+PYTHONPATH=src python -m simulator.batch run answers.jsonl results.jsonl --telemetry  # + события и телеметрия
+PYTHONPATH=src python -m simulator.batch validate missions.jsonl                       # проверить миссии до обучения
+```
+
+Входная строка: `{"id": ..., "mission": {...}, "completion": "<think>...</think><rocket>...</rocket><flight_plan>...</flight_plan>"}` или вместо `completion` готовые объекты `"rocket"` + `"flight_plan"`. В выходной строке: `verdict` (`ORBIT` или код `ERR_*`), `reward`, орбита, `max_g`, `max_q_pa`, стоимость, масса, `launch_twr`, остаток `dV` и `sim_version` (хэш исходников симулятора, чтобы не смешивать датасеты разных версий физики). Для большого объёма разбейте JSONL на шарды и запустите по процессу на ноду.
+
+GRPO (`TRL`): награда считается в пуле процессов, который создаётся один раз на весь прогон.
+
+```python
+from simulator.batch import make_grpo_reward
+
+trainer = GRPOTrainer(..., reward_funcs=[make_grpo_reward()],
+                      args=GRPOConfig(..., remove_unused_columns=False))  # колонка "mission" в датасете
+```
+
+Миссия берётся из колонки `mission` датасета, иначе из блока `<mission>` в промпте. Пул запускается через `spawn` (безопасно после инициализации CUDA), поэтому код обучения должен быть под `if __name__ == "__main__":`. При нескольких рангах на ноде ядра делятся по `LOCAL_WORLD_SIZE`.
+
+Награда (docs/07, раздел 3) с двумя защитами, чтобы валидная ракета никогда не получала меньше, чем мусорный ответ:
+
+| Исход | Награда |
+| :--- | :--- |
+| Невалидный ответ (JSON, неизвестная или запрещённая деталь, NaN, > 6 ступеней) | `-3.0` |
+| Не оторвалась от стола (стартовый TWR < 1) | `-1.5` |
+| Взлетела и погибла (переворот, вращение, падение, нехватка `dV`, ...) | от `-1` до `+1` по прогрессу (высота + горизонтальная скорость) |
+| Стабильная орбита, но не та высота или наклонение | от `+1` до `+2` (штраф ограничен 1) |
+| Миссия выполнена | `+10` (+ бонус за экономию бюджета/массы) |
+| Нарушение `max_g` / бюджета / массы | ещё `-2.5`, но не ниже `-2.9` |
+
+Ответ, на котором симулятор упал с исключением, тоже получает `-3`, но помечается `sim_exception: true` с трейсбеком: это баг симулятора, о нём нужно сообщить. Параметры награды лежат в `REWARD_PARAMS`. Тесты: `pytest tests/test_batch.py`.
+
 ---
 
 ## Сборка претрейн-датасета и запуск в датацентре (GPU Docker)

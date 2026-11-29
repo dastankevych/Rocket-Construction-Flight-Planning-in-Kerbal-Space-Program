@@ -165,6 +165,8 @@ SIM_PARAMS: dict[str, float] = {
     "COAST_DT_MULT": 5.0,                # Unpowered step multiplier when q < FINE_STEP_Q_PA
     "FINE_STEP_Q_PA": 1_000.0,           # Above this dynamic pressure always use DT_S, Pa
     "MAX_FLIGHT_TIME_S": 3_600.0,        # Hard cap on simulated mission time, s
+    "MAX_STAGES": 6,                     # Designs with more stages are rejected as invalid
+    "MAX_TOKENS_PER_STAGE": 32,          # ... and so are stages listing more tokens
     "TELEMETRY_INTERVAL_S": 5.0,         # Dense telemetry sampling period in active phases, s
     # --- Aerodynamics ---
     "RING_MIN_AREA_M2": 0.1,             # Smaller diameter steps between stack parts are ignored

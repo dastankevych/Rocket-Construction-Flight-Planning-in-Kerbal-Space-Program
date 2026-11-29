@@ -1,4 +1,16 @@
-"""Kerbin physics constants, parts catalog, stage parsing, and the kerbin_sim flight simulator."""
+"""Kerbin physics constants, parts catalog, stage parsing, and the kerbin_sim flight simulator.
+
+Pure standard-library Python: no game install and no third-party packages are needed at runtime,
+so the simulator runs anywhere (laptop, CPU cluster nodes, GRPO reward workers).
+"""
+
+import hashlib as _hashlib
+from pathlib import Path as _Path
+
+# Provenance stamp: changes whenever any simulator source file (code or data tables) changes.
+SIM_VERSION: str = _hashlib.sha1(
+    b"".join(p.read_bytes() for p in sorted(_Path(__file__).parent.glob("*.py")))
+).hexdigest()[:12]
 
 from simulator.constants import (
     CALC_OUT_END_DIM,
@@ -67,6 +79,7 @@ __all__ = [
     "SIM_ERROR_CODES",
     "SIM_EXTRA_ERROR_CODES",
     "SIM_PARAMS",
+    "SIM_VERSION",
     "STAGE_SUM_END_DIM",
     "STAGE_SUM_FIELDS",
     "STAGE_SUM_START_DIM",

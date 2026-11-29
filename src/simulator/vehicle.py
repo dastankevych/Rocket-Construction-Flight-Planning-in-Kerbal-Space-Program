@@ -220,18 +220,30 @@ class Vehicle:
         raw = rocket.get("stages_top_down") if isinstance(rocket, Mapping) else rocket
         if not isinstance(raw, list) or not raw:
             raise DesignError("rocket.stages_top_down must be a non-empty list")
+        if len(raw) > SIM_PARAMS["MAX_STAGES"]:
+            raise DesignError(f"{len(raw)} stages; at most {SIM_PARAMS['MAX_STAGES']:.0f} allowed")
         stages: list[Stage] = []
         n = len(raw)
         for i, st in enumerate(raw):
-            if isinstance(st, Mapping):
-                parts = st.get("parts")
-                number = int(st.get("stage", n - i))
-                role = str(st.get("role", ""))
-            else:
-                parts, number, role = st, n - i, ""
+            try:
+                if isinstance(st, Mapping):
+                    parts = st.get("parts")
+                    number = int(st.get("stage", n - i))
+                    role = str(st.get("role", ""))
+                else:
+                    parts, number, role = st, n - i, ""
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise DesignError(f"Stage #{i} is malformed: {exc}") from exc
             if not isinstance(parts, list) or not parts:
                 raise DesignError(f"Stage #{i} has no parts")
-            stages.append(_build_stage(number, role, [str(p) for p in parts]))
+            if len(parts) > SIM_PARAMS["MAX_TOKENS_PER_STAGE"]:
+                raise DesignError(
+                    f"Stage #{i} lists {len(parts)} tokens; at most "
+                    f"{SIM_PARAMS['MAX_TOKENS_PER_STAGE']:.0f} allowed"
+                )
+            if not all(isinstance(p, str) for p in parts):
+                raise DesignError(f"Stage #{i}: part tokens must be strings")
+            stages.append(_build_stage(number, role, list(parts)))
         v = cls(stages=stages, attached=list(stages), active_idx=len(stages) - 1)
         if not any(s.has_engines for s in stages):
             raise DesignError("Rocket has no engines")

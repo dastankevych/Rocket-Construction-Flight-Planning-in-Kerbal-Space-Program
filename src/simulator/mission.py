@@ -7,6 +7,7 @@ simulator converts into an `ERR_INVALID_DESIGN` result instead of crashing a tra
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -170,6 +171,14 @@ def parse_flight_plan(data: Mapping[str, Any] | FlightPlan, mission: Mission) ->
         except (TypeError, ValueError, AttributeError) as exc:
             raise DesignError(f"flight_plan has a malformed field: {exc}") from exc
 
+    numbers = [plan.launch_azimuth_deg, plan.gravity_turn_start_m, plan.initial_pitch_deg,
+               plan.max_q_throttle_pct]
+    for b in plan.milestone_burns:
+        numbers += [b.throttle_pct] + ([b.target_pe_km] if b.target_pe_km is not None else [])
+    if not all(math.isfinite(x) for x in numbers):
+        raise DesignError("flight_plan contains a non-finite number (NaN or infinity)")
+    if plan.gravity_turn_start_m > KERBIN_CONSTANTS["ATM_HEIGHT_M"]:
+        raise DesignError(f"gravity_turn_start_m={plan.gravity_turn_start_m:g} is above the atmosphere")
     if not 0.0 <= plan.initial_pitch_deg <= 90.0:
         raise DesignError(f"initial_pitch_deg must be in [0, 90], got {plan.initial_pitch_deg}")
     if plan.gravity_turn_start_m < 0.0:
@@ -187,4 +196,6 @@ def parse_flight_plan(data: Mapping[str, Any] | FlightPlan, mission: Mission) ->
             raise DesignError(f"Unsupported burn action {b.action!r}")
         if not 0.0 < b.throttle_pct <= 100.0:
             raise DesignError(f"Burn throttle_pct must be in (0, 100], got {b.throttle_pct}")
+        if b.target_pe_km is not None and not 0.0 < b.target_pe_km < 100_000.0:
+            raise DesignError(f"Burn target_pe_km must be in (0, 100000), got {b.target_pe_km}")
     return plan

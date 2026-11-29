@@ -117,6 +117,9 @@ class SimResult:
     start_mass_t: float = 0.0
     launch_twr: float = 0.0
     dv_remaining_vac_ms: float = 0.0
+    max_horizontal_speed_ms: float = 0.0  # inertial, for the progress reward of failed flights
+    final_speed_ms: float = 0.0  # inertial speed when the simulation stopped
+    final_alt_m: float = 0.0
     events: list[FlightEvent] = field(default_factory=list)
     telemetry: list[TelemetrySample] = field(default_factory=list)
 
@@ -226,6 +229,7 @@ class _Flight:
         self.max_q_alt = 0.0
         self.max_q_t = 0.0
         self.max_g = 0.0
+        self.max_h_speed = 0.0
         self.reached_space = False
         self.apex_twr: float | None = None
         self.prev_vup = 0.0
@@ -476,6 +480,8 @@ class _Flight:
 
         new_alt = self.alt
         self.max_alt = max(self.max_alt, new_alt)
+        h_speed = v_norm(v_cross(self.r, self.v)) / v_norm(self.r)  # |r x v| / r
+        self.max_h_speed = max(self.max_h_speed, h_speed)
         if not self.reached_space and new_alt >= ATM_HEIGHT:
             self.reached_space = True
             self.event(
@@ -873,6 +879,9 @@ def simulate_mission(
         start_mass_t=start_mass,
         launch_twr=flight.launch_twr,
         dv_remaining_vac_ms=vehicle.remaining_dv_vac(),
+        max_horizontal_speed_ms=flight.max_h_speed,
+        final_speed_ms=v_norm(flight.v),
+        final_alt_m=flight.alt,
         events=flight.events,
         telemetry=flight.telemetry,
     )

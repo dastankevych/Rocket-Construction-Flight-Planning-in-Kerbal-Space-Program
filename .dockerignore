@@ -1,0 +1,28 @@
+# Python & virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# VCS & IDEs
+.git/
+.gitignore
+.idea/
+.vscode/
+.DS_Store
+
+# Large raw text / checkpoints (only compact uint16 .bin shards & 8K tokenizer go into image)
+artifacts/checkpoints/
+artifacts/datasets/pretrain/*.jsonl
+artifacts/datasets/pretrain/physics_sample.txt
+*.pt
+*.pth
+*.safetensors
+*.csv
+*.craft
+logs/
+wandb/

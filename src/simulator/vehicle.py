@@ -63,6 +63,21 @@ def mounted_cube(spec: PartSpec) -> DragCube:
 _ALWAYS_SHROUDED = ("ENG_TERRIER",)
 _EPS_FUEL_T = 1e-9
 _FIN_DEFLECTION_REF = KSP_LIFT_GLOBALS["FIN_DEFLECTION_LIFT_COEFF"]
+# Share of an exposed upstream stack ring ("narrow part on a wide one") that KSP's drag shows,
+# measured on the pad (scripts/ksp_calibration/ring_experiment.py: the same Mk1 pod + FL-T100,
+# with and without a TD-12, on wide tanks of each size; KSP's own aero model at Mach 0.5/1.2/3):
+# 1.875 m Making History parts (bulkhead size1p5) show only 0.16-0.23 of it; 2.5 m and 3.75 m
+# tanks 0.84-1.08. The part above the step (tank or decoupler) makes no difference.
+RING_SHARE_DEFAULT = 1.0
+RING_SHARE_SIZE1P5 = 0.2
+
+
+def ring_share(lower_token: str) -> float:
+    """Fraction of the upstream ring on top of `lower_token` that meets the flow in KSP."""
+    spec = KSP_PARTS_CATALOG.get(lower_token)
+    if spec is not None and spec.bulkhead.split(",")[0].strip() == "size1p5":
+        return RING_SHARE_SIZE1P5
+    return RING_SHARE_DEFAULT
 _CTRL_FIN_LIFT_FACTOR = (
     KSP_LIFT_GLOBALS["LIFT_MULTIPLIER"]
     * next(v for t, v, *_ in KSP_LIFT_CURVES["Default.lift"] if t >= 0.25)  # ~20 deg max deflection
@@ -480,13 +495,18 @@ class Vehicle:
             tip.append(cubes[0].top)
             tail.append(cubes[-1].bottom)
             sizes = self._stack_node_sizes()
-            for (upper, lower), (su, sl) in zip(pairwise(cubes), pairwise(sizes), strict=True):
+            stack_tokens = [token for s in self.attached for token, _ in s.axial]
+            for (upper, lower), (su, sl), lower_tok in zip(
+                pairwise(cubes), pairwise(sizes), stack_tokens[1:], strict=True
+            ):
                 # A wider lower part shows an upstream ring only if the touching nodes differ in
                 # size class; downstream rings (wider upper part) always count. Measured in KSP:
                 # KSPZOO_NOSE's Thumper under a TD-12 shows no ring, KSPZOO_PROBE's RC-001S lip
-                # over its FL-T100 does (subsonic drag 0.98 with it, 1.04 without).
+                # over its FL-T100 does (subsonic drag 0.98 with it, 1.04 without). How much of
+                # the ring the game shows: ring_share (scripts/ksp_calibration/ring_experiment.py).
                 if su[1] != sl[0] and lower.top[0] - upper.bottom[0] > ring_min:
-                    tip.append((lower.top[0] - upper.bottom[0], lower.top[1]))
+                    share = ring_share(lower_tok)
+                    tip.append((share * (lower.top[0] - upper.bottom[0]), lower.top[1]))
                 if upper.bottom[0] - lower.top[0] > ring_min:
                     tail.append((upper.bottom[0] - lower.top[0], upper.bottom[1]))
             for cube in cubes:

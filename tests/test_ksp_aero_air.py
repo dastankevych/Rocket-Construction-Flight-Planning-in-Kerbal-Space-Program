@@ -120,3 +120,28 @@ def test_gimbal_pushes_against_fin_lift_while_holding_attitude() -> None:
     big = fl._gimbal_trim(vs, 300.0, 200_000.0, 330.0, 4.0, 0.5, 1.0)
     assert math.sqrt(sum(x * x for x in big)) == pytest.approx(cap)  # saturates
     assert fl._gimbal_trim(vs, 300.0, 20_000.0, 330.0, 4.0, 0.5, 0.0) == (0.0, 0.0, 0.0)  # no burn
+
+
+def _ring_rocket(tank: str, engine: str) -> dict:
+    return {"stages_top_down": [{"parts": ["PAYLOAD_0.8T", "TANK_FLT100", tank, engine]}]}
+
+
+# Mk1 pod + FL-T100 standing on a wider tank: the exposed ring at the step, KSP's drag at AoA 0
+# and 2 km (scripts/ksp_calibration/ring_experiment.py, artifacts/calibration/ring_20261130_*).
+GAME_RING = [
+    (_ring_rocket("TANK_FLTX440", "ENG_BOBCAT"), 0.5, 0.901226, 170.3136, 12374.5),
+    (_ring_rocket("TANK_FLTX440", "ENG_BOBCAT"), 1.2, 0.901226, 408.7527, 53809.5),
+    (_ring_rocket("TANK_FLTX440", "ENG_BOBCAT"), 3.0, 0.901226, 1021.8817, 158634.2),
+    (_ring_rocket("TANK_ROCKOMAX16", "ENG_SKIPPER"), 0.5, 0.901254, 170.3111, 27260.5),
+    (_ring_rocket("TANK_ROCKOMAX16", "ENG_SKIPPER"), 1.2, 0.901254, 408.7465, 555042.8),
+    (_ring_rocket("TANK_S3_3600", "ENG_RHINO"), 0.5, 0.901281, 170.3084, 56012.0),
+    (_ring_rocket("TANK_S3_3600", "ENG_RHINO"), 1.2, 0.901281, 408.7402, 953982.0),
+]
+
+
+@pytest.mark.parametrize(("rocket", "mach", "rho", "speed", "drag"), GAME_RING)
+def test_stack_ring_drag_matches_the_game(rocket, mach, rho, speed, drag) -> None:
+    """A 1.875 m (size1p5) tank shows only a fifth of the ring in KSP, 2.5/3.75 m tanks all of it:
+    without that the FL-TX440 craft drags 1.4x (subsonic) to 4.7x (Mach 3) what the game says."""
+    _, sim_drag = sim_lift_drag(rocket, 0.0, mach, rho, speed)
+    assert sim_drag == pytest.approx(drag, rel=0.2)

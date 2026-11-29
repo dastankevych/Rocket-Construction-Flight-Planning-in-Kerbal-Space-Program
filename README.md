@@ -98,7 +98,7 @@ print(format_flight_log(result))                       # event-driven лог д�
 Симулятору не нужны ни KSP, ни сторонние пакеты: все данные игры (drag-кубы, кривые `Physics.cfg`, каталог) уже лежат в `src/simulator`. Достаточно Python ≥ 3.10 и папки `src` (она уже есть в Docker-образе). Скорость: ~55 мс на полёт до орбиты в одном потоке, ~190 полётов/с на 16 ядрах.
 
 ```bash
-# JSONL -> JSONL на всех ядрах ноды (число процессов: --workers или KERBIN_SIM_WORKERS)
+# JSONL -> JSONL на всех ядрах ноды (число процессов: --workers, KERBIN_SIM_WORKERS или выделенные задаче CPU)
 PYTHONPATH=src python -m simulator.batch run answers.jsonl results.jsonl
 PYTHONPATH=src python -m simulator.batch run answers.jsonl results.jsonl --telemetry  # + события и телеметрия
 PYTHONPATH=src python -m simulator.batch validate missions.jsonl                       # проверить миссии до обучения
@@ -115,7 +115,7 @@ trainer = GRPOTrainer(..., reward_funcs=[make_grpo_reward()],
                       args=GRPOConfig(..., remove_unused_columns=False))  # колонка "mission" в датасете
 ```
 
-Миссия берётся из колонки `mission` датасета, иначе из блока `<mission>` в промпте. Пул запускается через `spawn` (безопасно после инициализации CUDA), поэтому код обучения должен быть под `if __name__ == "__main__":`. При нескольких рангах на ноде ядра делятся по `LOCAL_WORLD_SIZE`.
+Миссия берётся из колонки `mission` датасета (лучше хранить её JSON-строкой: колонка-словарь в HF `datasets` превращается в Arrow-структуру с общим набором ключей), иначе из блока `<mission>` в промпте. Пул запускается через `spawn` (безопасно после инициализации CUDA), поэтому код обучения должен быть под `if __name__ == "__main__":`. При нескольких рангах на ноде ядра делятся по `LOCAL_WORLD_SIZE`.
 
 Награда (docs/07, раздел 3) с двумя защитами, чтобы валидная ракета никогда не получала меньше, чем мусорный ответ:
 

@@ -280,12 +280,20 @@ def _evaluate_job(job: Mapping[str, Any]) -> dict:
 
 # -------------------------------------------------------------------------------- pool
 def default_workers() -> int:
-    """KERBIN_SIM_WORKERS, else this node's cores split across local training ranks."""
+    """KERBIN_SIM_WORKERS, else the CPUs this job may use split across local training ranks.
+
+    CPU affinity (Linux) respects Slurm/cgroup allocations; os.cpu_count() would count the
+    whole node and oversubscribe it.
+    """
     env = os.environ.get("KERBIN_SIM_WORKERS")
     if env:
         return max(1, int(env))
+    if hasattr(os, "sched_getaffinity"):
+        cpus = len(os.sched_getaffinity(0))
+    else:
+        cpus = os.cpu_count() or 1
     ranks = int(os.environ.get("LOCAL_WORLD_SIZE", "1") or 1)
-    return max(1, (os.cpu_count() or 1) // max(1, ranks))
+    return max(1, cpus // max(1, ranks))
 
 
 class SimPool:

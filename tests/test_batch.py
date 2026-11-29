@@ -205,6 +205,29 @@ def test_pool_results_equal_sequential_results() -> None:
     assert len(simulator.SIM_VERSION) == 12
 
 
+def test_sim_version_ignores_line_endings(tmp_path: Path) -> None:
+    for p in (REPO / "src" / "simulator").glob("*.py"):
+        text = p.read_bytes().replace(b"\r\n", b"\n")
+        (tmp_path / "lf").mkdir(exist_ok=True)
+        (tmp_path / "crlf").mkdir(exist_ok=True)
+        (tmp_path / "lf" / p.name).write_bytes(text)
+        (tmp_path / "crlf" / p.name).write_bytes(text.replace(b"\n", b"\r\n"))
+    lf = simulator.source_version(tmp_path / "lf")
+    assert lf == simulator.source_version(tmp_path / "crlf") == simulator.SIM_VERSION
+
+
+def test_default_workers_respects_the_job_cpu_allocation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from simulator import batch
+
+    monkeypatch.delenv("KERBIN_SIM_WORKERS", raising=False)
+    monkeypatch.setattr(batch.os, "cpu_count", lambda: 128)  # whole node
+    monkeypatch.setattr(batch.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", "2")
+    assert batch.default_workers() == 4  # 8 allocated CPUs / 2 ranks, not 128 / 2
+    monkeypatch.setenv("KERBIN_SIM_WORKERS", "3")
+    assert batch.default_workers() == 3
+
+
 def test_cli_runs_with_the_standard_library_only(tmp_path: Path) -> None:
     rows = [
         {"id": "a", "mission": MISSION, "completion": answer(rocket(), PLAN)},

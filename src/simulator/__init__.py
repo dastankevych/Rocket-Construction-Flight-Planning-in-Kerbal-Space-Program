@@ -7,10 +7,17 @@ so the simulator runs anywhere (laptop, CPU cluster nodes, GRPO reward workers).
 import hashlib as _hashlib
 from pathlib import Path as _Path
 
+
+def source_version(directory: _Path) -> str:
+    """Hash of the *.py sources in `directory`, independent of CRLF/LF checkouts."""
+    digest = _hashlib.sha1()
+    for p in sorted(directory.glob("*.py")):
+        digest.update(p.name.encode() + b"\0" + p.read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()[:12]
+
+
 # Provenance stamp: changes whenever any simulator source file (code or data tables) changes.
-SIM_VERSION: str = _hashlib.sha1(
-    b"".join(p.read_bytes() for p in sorted(_Path(__file__).parent.glob("*.py")))
-).hexdigest()[:12]
+SIM_VERSION: str = source_version(_Path(__file__).parent)
 
 from simulator.constants import (
     CALC_OUT_END_DIM,
@@ -105,4 +112,5 @@ __all__ = [
     "parse_mission",
     "parse_stage_tokens",
     "simulate_mission",
+    "source_version",
 ]

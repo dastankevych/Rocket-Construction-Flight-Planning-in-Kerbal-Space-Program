@@ -85,6 +85,11 @@ print(result.success, result.error_code, result.orbit)  # True None OrbitalEleme
 print(format_flight_log(result))                       # event-driven лог для этапа Long Context
 ```
 
+### Калибровка по настоящей игре (KSP 1.12.5)
+
+* `python scripts/ksp_calibration/extract_ksp_parts.py ["путь/к/KSP"]` — сверяет каталог, drag-кубы и кривые `Physics.cfg` с установленной игрой (только чтение).
+* `python scripts/ksp_calibration/krpc_calibrate.py atmosphere|aero|fly` — точечные замеры через kRPC 0.8: атмосфера Кербина; сила сопротивления KSP (`simulate_aerodynamic_force_at`) по сетке высота × Mach × угол атаки для ракеты `KSPSIM_REF` на стартовом столе; лог реального полёта. Результаты пишутся в `artifacts/calibration/`. Нужны мод kRPC в `GameData` и `pip install -e ".[ksp]"`.
+
 `SimResult` содержит `status` (`ORBIT` / `ORBIT_MISMATCH` / `FAILED` / `INVALID`), первый код ошибки `error_code`, все нарушения `violations`, итоговую орбиту, `max_g`, `max_q`, стоимость, стартовую массу, остаток `dV`, события и телеметрию. Тесты: `pytest tests/test_kerbin_sim.py`.
 
 ---

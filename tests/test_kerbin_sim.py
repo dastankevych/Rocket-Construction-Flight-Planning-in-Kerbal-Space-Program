@@ -308,6 +308,22 @@ def test_result_is_stable_under_smaller_time_step(reference_result) -> None:
     assert fine.orbit.inc_deg == pytest.approx(reference_result.orbit.inc_deg, abs=0.1)
 
 
+@pytest.mark.parametrize(("start_m", "kick", "max_q"), [(1000, 16, 75), (2000, 10, 100)])
+def test_adaptive_steps_match_fixed_steps(
+    monkeypatch, start_m: float, kick: float, max_q: float
+) -> None:
+    """Longer thin-air / coast steps are a pure speed-up: same verdict and orbit as fixed DT_S."""
+    p = plan(gravity_turn_start_m=start_m, initial_pitch_deg=kick, max_q_throttle_pct=max_q)
+    adaptive = simulate_mission(MISSION, rocket(), p, record_telemetry=False)
+    monkeypatch.setitem(SIM_PARAMS, "THIN_AIR_DT_MULT", 1.0)
+    monkeypatch.setitem(SIM_PARAMS, "COAST_DT_MULT", 1.0)
+    fixed = simulate_mission(MISSION, rocket(), p, record_telemetry=False)
+    assert adaptive.error_code == fixed.error_code
+    # Within integration noise (fixed 0.2 s is not the converged answer either; tolerance 2.5 km).
+    assert adaptive.orbit.pe_alt_m == pytest.approx(fixed.orbit.pe_alt_m, abs=750.0)
+    assert adaptive.orbit.ap_alt_m == pytest.approx(fixed.orbit.ap_alt_m, abs=750.0)
+
+
 @pytest.mark.parametrize("inc", [45.0, 90.0])
 def test_docs_azimuth_formula_hits_any_inclination(inc: float) -> None:
     res = simulate_mission(

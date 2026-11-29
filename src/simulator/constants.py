@@ -152,7 +152,10 @@ KSC_LAUNCH_SITE: dict[str, float] = {
 # Values marked "calib" are first-guess calibration knobs to be refined against kRPC/MechJeb logs.
 SIM_PARAMS: dict[str, float] = {
     # --- Integration ---
-    "DT_S": 0.2,                         # RK4 step for powered/atmospheric flight, s
+    "DT_S": 0.2,                         # RK4 step where control matters (dense air, kick), s
+    "THIN_AIR_DT_MULT": 2.5,             # Powered step multiplier when q < FINE_STEP_Q_PA
+    "COAST_DT_MULT": 5.0,                # Unpowered step multiplier when q < FINE_STEP_Q_PA
+    "FINE_STEP_Q_PA": 1_000.0,           # Above this dynamic pressure always use DT_S, Pa
     "MAX_FLIGHT_TIME_S": 3_600.0,        # Hard cap on simulated mission time, s
     "TELEMETRY_INTERVAL_S": 5.0,         # Dense telemetry sampling period in active phases, s
     # --- Aerodynamics ---

@@ -54,7 +54,6 @@ from simulator.orbit import (
     angle_between_deg,
     apoapsis_altitude,
     circular_speed,
-    direction_from_pitch_heading,
     launch_site_state,
     local_frame,
     orbital_elements,
@@ -238,27 +237,45 @@ class _Flight:
     # ------------------------------------------------------------------ helpers
     def plane_frame(self, r: Vec3) -> tuple[Vec3, Vec3]:
         """(along-track, plane-normal) unit vectors at r for the plan's inclination (any LAN)."""
-        rn = v_norm(r)
-        cos_lat = math.sqrt(max(1e-12, 1.0 - (r[2] / rn) ** 2))
-        beta = math.degrees(math.asin(max(-1.0, min(1.0, self.plan_inc_cos / cos_lat))))
+        up, east, north = local_frame(r)
+        cos_lat = math.sqrt(max(1e-12, 1.0 - up[2] * up[2]))
+        sin_beta = max(-1.0, min(1.0, self.plan_inc_cos / cos_lat))
+        cos_beta = math.sqrt(1.0 - sin_beta * sin_beta)
         if not self.northbound:
-            beta = 180.0 - beta
-        along = direction_from_pitch_heading(r, 0.0, beta)
-        return along, v_unit(v_cross(r, along))
+            cos_beta = -cos_beta
+        along = (
+            cos_beta * north[0] + sin_beta * east[0],
+            cos_beta * north[1] + sin_beta * east[1],
+            cos_beta * north[2] + sin_beta * east[2],
+        )
+        return along, v_cross(up, along)
 
-    def guidance_heading(self) -> float:
-        """Heading (deg from north) of the horizontal velocity still to gain in the target plane.
+    def guidance_horizontal(self) -> Vec3:
+        """Unit horizontal direction of the velocity still to gain in the target plane.
 
         Velocity-to-be-gained steering: along-track deficit to orbital speed minus the cross-track
         velocity (e.g. Kerbin's 175 m/s spin component), so the inclination comes out right
         regardless of how lofted the ascent is.
         """
-        r, v = self.r, self.v
-        _, east, north = local_frame(r)
-        along, normal = self.plane_frame(r)
+        v = self.v
+        along, normal = self.plane_frame(self.r)
         deficit = max(self.v_target_orbit - v_dot(v, along), 50.0)
-        dv_h = v_sub(v_scale(along, deficit), v_scale(normal, v_dot(v, normal)))
-        return math.degrees(math.atan2(v_dot(dv_h, east), v_dot(dv_h, north))) % 360.0
+        return v_unit(v_sub(v_scale(along, deficit), v_scale(normal, v_dot(v, normal))))
+
+    def guidance_heading(self) -> float:
+        """Surface heading (deg from north) of `guidance_horizontal`, for logs."""
+        return pitch_heading_of(self.r, self.guidance_horizontal())[1]
+
+    def _pitched(self, sin_pitch: float) -> Vec3:
+        """Commanded direction: `asin(sin_pitch)` above the horizon along `guidance_horizontal`."""
+        up = v_unit(self.r)
+        h = self.guidance_horizontal()
+        cos_pitch = math.sqrt(max(0.0, 1.0 - sin_pitch * sin_pitch))
+        return (
+            up[0] * sin_pitch + h[0] * cos_pitch,
+            up[1] * sin_pitch + h[1] * cos_pitch,
+            up[2] * sin_pitch + h[2] * cos_pitch,
+        )
 
     @property
     def alt(self) -> float:
@@ -311,11 +328,13 @@ class _Flight:
 
     # ------------------------------------------------------------------ one powered/atmo step
     def _step(
-        self, cmd: Vec3 | None, throttle: float, *, kick_phase: bool = False
+        self, cmd: Vec3 | None, throttle: float, *, kick_phase: bool = False, fine: bool = False
     ) -> tuple[float, float]:
         """Advance one step with commanded attitude `cmd` (None = hold) and liquid throttle.
 
         Runs the 3D stability / control / G checks on the pre-step state, then integrates.
+        The step is DT_S where control matters (dense air, kick, `fine` tapers) and longer in thin
+        air (THIN_AIR_DT_MULT) or when coasting unpowered (COAST_DT_MULT).
         Returns (thrust kN, g_load) at the start of the step.
         """
         veh = self.veh
@@ -333,13 +352,21 @@ class _Flight:
 
         thrust, mdot, liq_mdot, srb_mdots = veh.propulsion(p_atm, throttle)
         powered = thrust > 0.0
+        h = self.dt
+        # Dense air keeps DT_S: longer steps there flip marginal outcomes (convergence-tested).
+        if not (kick_phase or fine) and q < SIM_PARAMS["FINE_STEP_Q_PA"]:
+            h *= SIM_PARAMS["THIN_AIR_DT_MULT"] if powered else SIM_PARAMS["COAST_DT_MULT"]
+            vup = v_dot(v, up)
+            if alt < ATM_HEIGHT and vup > 0.0:
+                # Land a long step just past the atmosphere edge: guidance hands over there.
+                h = min(h, max(self.dt, (ATM_HEIGHT - alt) / vup + 1e-3))
         authority = veh.has_pitch_authority(p_atm, throttle)
         stable = veh.has_stable_fins()
 
         # --- attitude: rate-limited slew. Gimbal/REACTION_WHEEL give steering authority. Without
         # them the pod/probe core's weak built-in wheel only drifts the nose slowly (enough to hold
         # prograde while coasting, never enough for a pitch kick); finned stacks weathervane.
-        max_turn = math.radians(SIM_PARAMS["SLEW_RATE_DPS"]) * self.dt
+        max_turn = math.radians(SIM_PARAMS["SLEW_RATE_DPS"]) * h
         in_air = alt < ATM_HEIGHT
         if cmd is not None:
             if kick_phase and not authority:
@@ -353,7 +380,7 @@ class _Flight:
                 self.att = rotate_towards(self.att, v_unit(vs), max_turn)
             else:
                 self.att = rotate_towards(
-                    self.att, cmd, math.radians(SIM_PARAMS["POD_SAS_SLEW_DPS"]) * self.dt
+                    self.att, cmd, math.radians(SIM_PARAMS["POD_SAS_SLEW_DPS"]) * h
                 )
             if powered and not authority and in_air:
                 err = angle_between_deg(self.att, cmd)
@@ -398,7 +425,7 @@ class _Flight:
         disturb = SIM_PARAMS["ROLL_DISTURB_DPS2_PER_KPA_FIN"] * (q / 1000.0) * asym if asym else 0.0
         if disturb > 0.0 or self.roll_rate > 0.0:
             net = disturb - veh.roll_authority_dps2(p_atm, throttle)
-            self.roll_rate = max(0.0, self.roll_rate + net * self.dt)
+            self.roll_rate = max(0.0, self.roll_rate + net * h)
             if self.roll_rate > SIM_PARAMS["ROLL_SPIN_LIMIT_DPS"]:
                 raise _Abort(
                     "ERR_ROLL_SPIN",
@@ -434,12 +461,21 @@ class _Flight:
         self.prev_vup = vup
 
         # --- integrate, cutting the step at the exact flameout instant
-        h = self.dt
         if powered:
             h = min(h, max(veh.time_to_flameout(liq_mdot, srb_mdots), 1e-4))
         self.r, self.v = _rk4(r, v, m, mdot, thrust_vec, weights, h)
         veh.burn(h, liq_mdot, srb_mdots)
         self.t += h
+        if powered and self.max_g_limit is not None:
+            # G peaks at the end of a burn (lightest vehicle): check the post-step mass too.
+            g_end = v_norm(v_add(thrust_vec, drag_vec)) / (max(m - mdot * h, 1e-9) * G0)
+            self.max_g = max(self.max_g, g_end)
+            if g_end > self.max_g_limit:
+                raise _Abort(
+                    "ERR_G_LIMIT",
+                    f"G-load {g_end:.2f} g > limit {self.max_g_limit:.2f} g at burnout of stage "
+                    f"{veh.active_stage_number} (Q={q / 1000:.1f} kPa)",
+                )
 
         new_alt = self.alt
         self.max_alt = max(self.max_alt, new_alt)
@@ -498,7 +534,7 @@ class _Flight:
     def _ascent(self) -> None:
         plan = self.plan
         target_ap = self.milestone.alt_m
-        kick_pitch = 90.0 - plan.initial_pitch_deg
+        sin_kick = math.cos(math.radians(plan.initial_pitch_deg))  # sin(90 deg - kick)
         maxq_throttle = plan.max_q_throttle_pct / 100.0
         phase = "VERTICAL"
         meco = False
@@ -518,27 +554,20 @@ class _Flight:
                     f"(surface heading {self.guidance_heading():.1f})",
                 )
             srf_speed = v_norm(vs)
-            if (
-                phase == "KICK"
-                and srf_speed > 5.0
-                and pitch_heading_of(r, vs)[0] <= kick_pitch + 1e-6
-            ):
+            up = v_unit(r)
+            if phase == "KICK" and srf_speed > 5.0 and v_dot(vs, up) / srf_speed <= sin_kick + 1e-9:
                 phase = "PROGRADE"
 
-            if phase == "VERTICAL":
-                cmd = v_unit(r)
+            if phase == "VERTICAL" or (phase == "PROGRADE" and srf_speed < 1.0):
+                cmd = up
             elif phase == "KICK":
-                cmd = direction_from_pitch_heading(r, kick_pitch, self.guidance_heading())
-            elif srf_speed < 1.0:
-                cmd = v_unit(r)
+                cmd = self._pitched(sin_kick)
             else:
                 # Gravity turn: pitch follows prograde (surface -> orbital), heading steers into the
                 # target plane (MechJeb-style ascent guidance).
                 w = min(1.0, max(0.0, (alt - blend0) / (blend1 - blend0)))
-                pro = v_add(v_scale(v_unit(vs), 1.0 - w), v_scale(v_unit(v), w))
-                cmd = direction_from_pitch_heading(
-                    r, pitch_heading_of(r, pro)[0], self.guidance_heading()
-                )
+                pro = v_unit(v_add(v_scale(v_unit(vs), 1.0 - w), v_scale(v_unit(v), w)))
+                cmd = self._pitched(v_dot(pro, up))
 
             # Throttle law: Max-Q limit, taper into target Ap, MECO, re-light if drag lowers Ap.
             ap = apoapsis_altitude(r, v)
@@ -561,7 +590,8 @@ class _Flight:
                 thrust, *_ = self.veh.propulsion(0.0, 0.0)  # SRBs cannot be shut down
                 if thrust == 0.0:
                     return
-            self._step(cmd, throttle, kick_phase=(phase == "KICK"))
+            near_target = target_ap - ap < SIM_PARAMS["AP_FINE_BAND_M"] * 2.0
+            self._step(cmd, throttle, kick_phase=(phase == "KICK"), fine=near_target and not meco)
 
     def _circularize(self, target_pe_km: float | None, max_throttle: float) -> None:
         """Execute a circularization maneuver node at apoapsis, like MechJeb's node executor.
@@ -680,17 +710,21 @@ class _Flight:
             ):
                 return
             burn_dir = v_unit(vec)
+            fine = True
             if angle_between_deg(self.att, burn_dir) > SIM_PARAMS["BURN_ALIGN_DEG"]:
                 throttle = 0.0  # point first (wheels / pod SAS turn the ship unpowered)
             elif self.t < t_ignite:
                 throttle = 0.0  # aligned early: wait for the ignition time
+                fine = t_ignite - self.t < self.dt * SIM_PARAMS["COAST_DT_MULT"]
             else:
                 best = min(best, remaining)
                 thrust_full, *_ = self.veh.propulsion(0.0, 1.0)
                 accel = thrust_full / self.veh.mass_t
                 taper = remaining / max(accel * SIM_PARAMS["BURN_TAPER_S"], 1e-6)
                 throttle = max_throttle * min(1.0, max(min_thr, taper))
-            self._step(burn_dir, throttle)
+                # Long steps while far from cutoff; fine steps for the last seconds of the burn.
+                fine = remaining < accel * self.dt * SIM_PARAMS["THIN_AIR_DT_MULT"] * 4.0
+            self._step(burn_dir, throttle, fine=fine)
 
 
 # ============================================================================ public API

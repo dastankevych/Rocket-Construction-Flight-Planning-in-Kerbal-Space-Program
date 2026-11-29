@@ -203,6 +203,9 @@ class Vehicle:
     _aero_key: int = field(default=-1, repr=False)
     _frontal: float = field(default=0.0, repr=False)
     _faces: tuple[float, float, float] = field(default=(0.0, 0.0, 0.0), repr=False)
+    _core_radius: float = field(default=0.0, repr=False)
+    _wheels: int = field(default=0, repr=False)
+    _asym_fins: int = field(default=0, repr=False)
 
     # ------------------------------------------------------------------ construction
     @classmethod
@@ -327,7 +330,7 @@ class Vehicle:
 
     # ------------------------------------------------------------------ aerodynamics
     def _refresh_aero(self) -> None:
-        """Recompute frontal area and drag-cube faces; they only change when stages drop."""
+        """Recompute per-configuration values (aero faces, wheels, fins); they change at staging."""
         key = len(self.attached)
         if key == self._aero_key:
             return
@@ -343,6 +346,9 @@ class Vehicle:
         has_nose = any(s.has_nosecone for s in self.attached)
         nose = SIM_PARAMS["NOSECONE_DRAG_FACTOR"] if has_nose else 1.0
         self._frontal = frontal
+        self._core_radius = math.sqrt(core / math.pi)
+        self._wheels = sum(s.n_reaction_wheels for s in self.attached)
+        self._asym_fins = sum(s.asym_fins for s in self.attached)
         self._faces = (
             nose * frontal * cube_cd(SIM_PARAMS["CUBE_TIP_DRAG"]),
             nose * frontal * cube_cd(SIM_PARAMS["CUBE_TAIL_DRAG"]),
@@ -360,10 +366,8 @@ class Vehicle:
         return self._faces
 
     def core_radius_m(self) -> float:
-        core = SIM_PARAMS["DEFAULT_STACK_AREA_M2"]
-        for s in self.attached:
-            core = max(core, s.tank_area_m2, s.core_srb_area_m2)
-        return math.sqrt(core / math.pi)
+        self._refresh_aero()
+        return self._core_radius
 
     # ------------------------------------------------------------------ stability & control
     def has_stable_fins(self) -> bool:
@@ -371,10 +375,12 @@ class Vehicle:
         return bool(self.attached) and self.attached[-1].sym_fins >= 3
 
     def asymmetric_fin_count(self) -> int:
-        return sum(s.asym_fins for s in self.attached)
+        self._refresh_aero()
+        return self._asym_fins
 
     def reaction_wheels(self) -> int:
-        return sum(s.n_reaction_wheels for s in self.attached)
+        self._refresh_aero()
+        return self._wheels
 
     def gimbal_side_force_kN(self, p_atm: float, throttle: float) -> float:
         """Max lateral control force from gimballed, burning liquid engines, kN."""

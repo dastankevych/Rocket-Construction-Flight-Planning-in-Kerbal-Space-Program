@@ -13,7 +13,7 @@
 ├── pyproject.toml             # Зависимости и настройки проекта
 ├── .gitignore                 # Игнор чекпоинтов, датасетов и кэшей
 │
-├── docs/                      # Вся архитектурная документация и спеки (7 этапов + справочник)
+├── docs/                      # Вся архитектурная документация, спеки и отчёты
 │   ├── 00_ARCHITECTURE_AND_OVERVIEW.md
 │   ├── 01_STAGE_1_PRETRAIN.md
 │   ├── 02_STAGE_2_MIDTRAIN.md
@@ -22,17 +22,22 @@
 │   ├── 05_STAGE_5_PREFERENCE_OPTIMIZATION_RFT_DPO.md
 │   ├── 06_STAGE_6_REASONING.md
 │   ├── 07_STAGE_7_RLVR_AND_DEMO.md
-│   └── 08_PARTS_AND_CONSTANTS_REFERENCE.md
+│   ├── 08_PARTS_AND_CONSTANTS_REFERENCE.md
+│   ├── 09_SIMULATOR_DESIGN_DECISIONS.md
+│   └── reports/               # Итоги завершённых этапов (Stage 1, Stage 2)
 │
 ├── src/
 │   ├── simulator/             # 3D-физика Кербина (kerbin_sim.py, constants.py, parts.py)
-│   ├── data/                  # Top-Down сборщик ракет, sabotage, генераторы JSONL-датасетов
+│   ├── data/                  # Подготовка датасетов (pretrain_dataset.py, midtrain_dataset.py и др.)
 │   ├── model/                 # Токенизатор (BPE 8K) и 12-слойный трансформер (со слоями 5–6)
-│   ├── train/                 # Скрипты обучения: Pretrain -> Midtrain -> SFT -> RFT/DPO -> Reasoning -> GRPO
+│   ├── train/                 # Скрипты обучения (pretrain.py, midtrain.py -> дальше Stages 3–7)
+│   ├── eval/                  # Офлайн-эвалы и абляционные проверки (midtrain_eval.py)
 │   └── demo/                  # Инференс, экспорт .craft и автопилот в KSP через kRPC
 │
-├── configs/                   # Конфиги гиперпараметров обучения
-├── tests/                     # Тесты физики симулятора, замороженных слоёв и парсера
+├── configs/                   # Конфиги гиперпараметров обучения (stage1_pretrain.yaml, stage2_midtrain.yaml)
+├── notebooks/                 # Colab-ноутбуки для GPU-обучения (stage1_pretrain_colab.ipynb, stage2_midtrain_colab.ipynb)
+├── scripts/                   # CLI-раннеры Colab и вспомогательные скрипты (colab_run_stage1.py, colab_run_stage2.py)
+├── tests/                     # Юнит- и интеграционные тесты (физика, этажи 5–6, датасеты, эвалы)
 └── artifacts/                 # Локальные чекпоинты, обученный токенизатор, сгенерированные датасеты
     ├── checkpoints/
     ├── datasets/
@@ -44,19 +49,24 @@
 ## Быстрая навигация по спекам
 
 * **Начать здесь:** [00_ARCHITECTURE_AND_OVERVIEW.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/00_ARCHITECTURE_AND_OVERVIEW.md) — вход/выход, архитектура 100M, слои 5–6.
+* **Текущее состояние модели (после Этапа 2):** [docs/reports/STAGE_2_MIDTRAIN_REPORT.md](docs/reports/STAGE_2_MIDTRAIN_REPORT.md) — актуальный статус, привязка к калькулятору и вход в Этап 3.
 * **Константы и детали:** [08_PARTS_AND_CONSTANTS_REFERENCE.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/08_PARTS_AND_CONSTANTS_REFERENCE.md) — единый источник правды по Кербину и ТТХ деталей.
 * **Для агентов:** [AGENTS.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/AGENTS.md) — порядок разработки модулей и жёсткие ограничения.
 * **Симулятор за 2 минуты:** [10_SIMULATOR_GUIDE.md](docs/10_SIMULATOR_GUIDE.md) — модули, контракты, фазы полёта, физика, правила сборки, ошибки и награда, сверка с игрой. Почему он устроен так: [09_SIMULATOR_DESIGN_DECISIONS.md](docs/09_SIMULATOR_DESIGN_DECISIONS.md). Ход текущих работ: [reports/SIMULATOR_238_PROGRESS.md](docs/reports/SIMULATOR_238_PROGRESS.md).
 
 ---
 
-## Статус этапов и чекпоинты (Google Drive)
+## Статус этапов и чекпоинты
 
-Поскольку файлы весов (`.pt`) и шарды датасетов (`.bin` / `.jsonl`) исключены через `.gitignore` и не хранятся в GitHub, обученные чекпоинты выкладываются на Google Drive:
+Поскольку файлы весов (`.pt`) и шарды датасетов (`.bin` / `.jsonl`) исключены через `.gitignore` и не хранятся в GitHub, тяжёлые артефакты распространяются через Google Drive либо хранятся локально в `artifacts/`:
 
 * **Этап 1 (Pretrain) — ✅ завершён (`val_loss = 3.8915`, `77.1M` параметров, `238` деталей KSP):**
-  * Подробный отчёт, метрики и TODO перед Этапом 2: [docs/reports/STAGE_1_PRETRAIN_REPORT.md](docs/reports/STAGE_1_PRETRAIN_REPORT.md)
+  * Подробный отчёт, метрики и инварианты: [docs/reports/STAGE_1_PRETRAIN_REPORT.md](docs/reports/STAGE_1_PRETRAIN_REPORT.md)
   * Чекпоинты (`stage1_model.pt`, `latest.pt`, графики, логи и SHA-256) на Google Drive: https://drive.google.com/drive/folders/1i6Rrrnfi93QeZv99NglGM_6GvxCJ9rST?usp=sharing *(распаковать в `artifacts/checkpoints/stage1_pretrain/`)*
+* **Этап 2 (Midtrain) — ✅ завершён (`midtrain_val_loss = 0.3854`, `replay_val_loss = 3.6055`, `parse_rate = 100%`, `904` шага на `NVIDIA L4`):**
+  * Подробный отчёт (архитектурные решения, фикс Этажа 5 `SYM_X3+`, абляция `759..767`, анализ `RMSNorm`, карта файлов): [docs/reports/STAGE_2_MIDTRAIN_REPORT.md](docs/reports/STAGE_2_MIDTRAIN_REPORT.md)
+  * Основные метрики holdout-эвала (`250` ступеней) + абляции: `TWR_asl` MAE `0.0985` / `65.2%` exact (vs `2.8001` при обнулении `759..767` — **28×** деградация), `dV_vac` MAE `131.7 м/с` (vs `2222.4 м/с` — **17×** деградация), `G_max` MAE `0.2117` (vs `7.0236` — **33×** деградация), `propulsion_exact = 87.5%` (`7/8`).
+  * Чекпоинт и отчёты находятся локально в `artifacts/checkpoints/stage2_midtrain/stage2_model.pt` (`USE_GDRIVE=0` в автоматическом прогоне; на Google Drive ещё не загружен).
 
 ---
 

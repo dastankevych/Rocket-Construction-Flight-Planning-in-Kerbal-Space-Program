@@ -80,7 +80,11 @@ Performance on Kerbin: TWR_kerbin = 1.44, max_G = 2.72, Tsiolkovsky_dV = 2154 m/
 ### Критерий завершения этапа:
 Модель безошибочно знает характеристики деталей KSP и при подаче `Stage assembly: ... [CALC]` выдаёт точные значения `m_wet`, `m_dry`, `TWR` и `dV`, совпадающие с калькулятором за счёт использования ячеек `752..767`.
 
+> [!NOTE]
+> **Статус выполнения и актуальный формат `[CALC]`:** Этап 2 **завершён** (см. подробный отчёт [STAGE_2_MIDTRAIN_REPORT.md](reports/STAGE_2_MIDTRAIN_REPORT.md)). При реализации формат подсказок в разделе 4 был уточнён под замороженные формулы Этажей 5–6 (`src/model/physics_layers.py`): используются префикс `Stage: ... [CALC]` (для 2-ступенчатых сборок — разделитель `[STAGE_SEP]`) и поля `TWR_asl` / `TWR_vac` / `G_max` / `dV_vac`.
+
 ---
 
 *Предыдущий шаг: [01_STAGE_1_PRETRAIN.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/01_STAGE_1_PRETRAIN.md)*  
+*Итоговый отчёт этапа: [STAGE_2_MIDTRAIN_REPORT.md](reports/STAGE_2_MIDTRAIN_REPORT.md)*  
 *Следующий шаг: [03_STAGE_3_LONG_CONTEXT.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/03_STAGE_3_LONG_CONTEXT.md)*

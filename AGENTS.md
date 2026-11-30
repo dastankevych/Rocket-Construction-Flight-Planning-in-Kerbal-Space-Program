@@ -29,6 +29,10 @@
 11. [10_SIMULATOR_GUIDE.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/10_SIMULATOR_GUIDE.md) — симулятор за 2 минуты: модули, контракты, фазы полёта, физика, правила сборки, ошибки и награда, сверка с игрой.
 12. [reports/SIMULATOR_238_PROGRESS.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/reports/SIMULATOR_238_PROGRESS.md) — текущий ход работ по переводу симулятора и экспорта на 238 деталей: что сделано, что найдено в игре, что открыто и что дальше.
 
+### Актуальный статус и отчёты по завершённым этапам (читать для быстрого онбординга)
+* **[STAGE_2_MIDTRAIN_REPORT.md](file:///Users/daniil.stankevych/Code/HW/RLDL/model/docs/reports/STAGE_2_MIDTRAIN_REPORT.md)** — **текущая отправная точка перед Этапом 3:** итоги Stage 2 (Midtrain на `NVIDIA L4`), принятые решения по датасету и балансу `[CALC]`/`Replay`, фикс Этажа 5 (`SYM_X3+` `Isp_vac`), результаты абляции Этажей 5–6 (`100%` parse rate, деградация 28×/17× при обнулении `759..767`), эффект `RMSNorm` и чекпоинт `stage2_model.pt`.
+* **[STAGE_1_PRETRAIN_REPORT.md](file:///Users/daniil.stankevych/Code/HW/RLDL/model/docs/reports/STAGE_1_PRETRAIN_REPORT.md)** — базовый претрейн, токенизатор `8K`, паспорта деталей в `752..767` и инварианты `AdamW` / `bf16`.
+
 ---
 
 ## 3. Порядок реализации кода (Roadmap для агента)

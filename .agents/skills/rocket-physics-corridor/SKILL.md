@@ -41,3 +41,4 @@ Protects the deterministic physics coprocessor (`FrozenStageAccumulatorLayer` an
 
 * `PYTHONPATH=src .venv/bin/pytest -q tests/test_stage1_model_and_train.py tests/test_stage2_midtrain.py`
 * On trained checkpoints, run stratified Floor 6 ablation (`none`, `zero`, `corrupt` on dims `759..767`) via `python -m eval.midtrain_eval` and verify `TWR_asl` / `dV_vac` / `G_max` collapse sharply under ablation.
+* Before committing architecture, RoPE/context, or Floor 5–6 changes, activate [`rocket-docs-and-decisions`](../rocket-docs-and-decisions/SKILL.md) to document *why* and sync `docs/00`, target stage spec/report, and `AGENTS.md`.

@@ -43,3 +43,4 @@ Prevents subtle data corruption, silent eval bugs, token truncation, and Floor 5
 
 * Run `PYTHONPATH=src .venv/bin/python -m data.<module> --mode smoke` and inspect printed stats (token count, replay share, 238/238 part coverage, `0` holdout overlap, `<s>...</s>` boundary integrity).
 * Run `PYTHONPATH=src .venv/bin/pytest -q tests/test_pretrain_prep.py tests/test_stage2_midtrain.py`.
+* Before committing schema, sampling, formatting, or eval methodology changes, activate [`rocket-docs-and-decisions`](../rocket-docs-and-decisions/SKILL.md) to capture *why* and sync target stage spec/report and `docs/00..10` cross-references.

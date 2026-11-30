@@ -41,3 +41,4 @@ Keeps `kerbin_sim`, `craft_export`, `ksp_parts_catalog.json`, `docs/08`, and `mo
 
 * `PYTHONPATH=src .venv/bin/pytest -q tests/test_kerbin_sim.py tests/test_craft_export.py tests/test_batch.py tests/test_replay.py`
 * Review known KSP mismatches in [`docs/09_SIMULATOR_DESIGN_DECISIONS.md`](../../../docs/09_SIMULATOR_DESIGN_DECISIONS.md) §6.4 / §15 before modifying ascent stability or separation logic.
+* Before committing simulator, catalog, or export changes, activate [`rocket-docs-and-decisions`](../rocket-docs-and-decisions/SKILL.md) so `docs/09` (*why*/tradeoffs/open questions), `docs/10`, `docs/reports/SIMULATOR_238_PROGRESS.md`, and affected stage docs stay in sync.

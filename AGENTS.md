@@ -33,6 +33,13 @@
 * **[STAGE_2_MIDTRAIN_REPORT.md](file:///Users/daniil.stankevych/Code/HW/RLDL/model/docs/reports/STAGE_2_MIDTRAIN_REPORT.md)** — **текущая отправная точка перед Этапом 3:** итоги Stage 2 (Midtrain на `NVIDIA L4`), принятые решения по датасету и балансу `[CALC]`/`Replay`, фикс Этажа 5 (`SYM_X3+` `Isp_vac`), результаты абляции Этажей 5–6 (`100%` parse rate, деградация 28×/17× при обнулении `759..767`), эффект `RMSNorm` и чекпоинт `stage2_model.pt`.
 * **[STAGE_1_PRETRAIN_REPORT.md](file:///Users/daniil.stankevych/Code/HW/RLDL/model/docs/reports/STAGE_1_PRETRAIN_REPORT.md)** — базовый претрейн, токенизатор `8K`, паспорта деталей в `752..767` и инварианты `AdamW` / `bf16`.
 
+### Воркфлоу-скилы репозитория (`.agents/skills/`)
+Перед правкой кода или запуском обучения обязательно активируй профильный скил (открываются автоматически в Antigravity или читаются напрямую):
+* [`rocket-physics-corridor`](.agents/skills/rocket-physics-corridor/SKILL.md) — защита слотов `752..767`, замков `AdamW`/hook, границ `STAGE_BOUNDARY_TOKENS`, Этажей 5–6 и 8K-токенизатора.
+* [`rocket-dataset-and-eval`](.agents/skills/rocket-dataset-and-eval/SKILL.md) — сборка JSONL/`.bin` (защита от `\u2028`, протечек между документами, BPE-ограничений) и стратифицированный эвал/абляция.
+* [`rocket-sim-and-catalog`](.agents/skills/rocket-sim-and-catalog/SKILL.md) — единый каталог 238 деталей, паритет с `docs/08`, общий контракт `stage_layout`/`payload_build`, правила KSP/`kRPC` без трогания `Chill_zone`.
+* [`rocket-gpu-workflow`](.agents/skills/rocket-gpu-workflow/SKILL.md) — обязательный локальный smoke-тест до GPU, `fp16`/`bf16`, чанкованная загрузка на Colab (`<=40 MiB`), git-гигиена и закрытие этапа отчётом.
+
 ---
 
 ## 3. Порядок реализации кода (Roadmap для агента)

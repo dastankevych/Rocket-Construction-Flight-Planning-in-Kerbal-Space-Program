@@ -1,0 +1,118 @@
+# Stage 2 Midtrain Dataset & Training Configuration
+
+output:
+  dataset_dir: artifacts/datasets/midtrain
+  train_file: midtrain_train.jsonl
+  val_file: midtrain_val.jsonl
+  calc_holdout_file: calc_holdout.jsonl
+  train_bin_file: midtrain_train.bin
+  val_bin_file: midtrain_val.bin
+  stats_file: dataset_stats.json
+  wiki_cache_file: ksp_wiki_cache.jsonl
+  tokenizer_path: artifacts/tokenizers/ksp_tokenizer_8k.json
+
+replay:
+  source_jsonl: artifacts/datasets/pretrain/pretrain_train.jsonl
+  val_bin_path: artifacts/datasets/pretrain/pretrain_val.bin
+  target_token_ratio: 0.30
+
+sources:
+  ksp_install_dir: "~/Library/Application Support/Steam/steamapps/common/Kerbal Space Program"
+  wiki_api:
+    enabled: true
+    timeout_s: 8.0
+    max_chunk_chars: 4000
+    page_titles:
+      - Kerbin
+      - Mun
+      - Minmus
+      - Duna
+      - Ike
+      - Eve
+      - Gilly
+      - Jool
+      - Laythe
+      - Kerbol
+      - Orbit
+      - Gravity turn
+      - Delta-v
+      - Thrust-to-weight ratio
+      - Specific impulse
+      - Staging
+      - Aerodynamics
+      - Drag
+      - Center of mass
+      - Center of lift
+      - Reaction wheel
+      - Gimbal
+      - Liquid fuel engine
+      - Solid rocket booster
+      - Ion engine
+      - Nuclear engine
+      - Monopropellant
+      - Fairing
+      - Parachute
+      - Heat shield
+      - CommNet
+      - Atmospheric entry
+      - Hohmann transfer
+      - Orbital inclination change
+      - Apoapsis and periapsis
+      - Launch window
+      - Maneuver node
+      - Vehicle Assembly Building
+      - Kerbal Space Center
+      - Navball
+      - SAS
+      - RCS
+      - Decoupler
+      - Solar panel
+      - Battery
+      - Fuel tank
+      - Probe core
+      - Command pod
+  craft_parser:
+    min_mapped_ratio: 0.70
+    min_mapped_parts: 3
+    repeat: 12
+  encyclopedia:
+    repeat: 8
+
+modes:
+  sample:
+    calc_examples: 2000
+    holdout_eval_count: 100
+    encyclopedia_repeat: 1
+    craft_repeat: 1
+    max_wiki_pages: 5
+  full:
+    calc_examples: 150000
+    holdout_eval_count: 1000
+    encyclopedia_repeat: 8
+    craft_repeat: 12
+    max_wiki_pages: 50
+
+calc_generator:
+  mvp_ratio: 0.30
+  multistage_ratio: 0.25
+  val_ratio: 0.03
+  seed: 1337
+
+dataset:
+  seed: 1337
+  val_ratio: 0.03
+
+training:
+  init_from: artifacts/checkpoints/stage1_pretrain/stage1_model.pt
+  seq_len: 1024
+  micro_batch_size: 16
+  grad_accum_steps: 8
+  target_epochs: 3.0
+  learning_rate: 1.0e-4
+  min_lr: 1.0e-5
+  weight_decay: 0.1
+  warmup_steps: 100
+  max_steps: 900
+  eval_interval: 100
+  save_interval: 250
+  checkpoint_dir: artifacts/checkpoints/stage2_midtrain

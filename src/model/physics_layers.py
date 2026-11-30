@@ -154,11 +154,16 @@ class FrozenStageAccumulatorLayer(nn.Module):
         eff_passports = passports + sym_passport
 
         # Thrust-weighted harmonic mean Isp uses normalized mass_flow = thrust_vac_norm / isp_vac_norm.
+        # Specific impulse is intensive, so SYM_X* scales thrust/mass_flow without multiplying Isp.
         thrust_vac_norm = eff_passports[..., 3]
-        isp_vac_norm = eff_passports[..., 5]
+        base_isp_vac_norm = torch.where(
+            has_prev_part & (sym_extra > 0.0),
+            gathered_passport[..., 5],
+            passports[..., 5],
+        )
         mass_flow_norm = torch.where(
-            isp_vac_norm > 1e-8,
-            thrust_vac_norm / isp_vac_norm.clamp(min=1e-8),
+            base_isp_vac_norm > 1e-8,
+            thrust_vac_norm / base_isp_vac_norm.clamp(min=1e-8),
             torch.zeros_like(thrust_vac_norm),
         )
 

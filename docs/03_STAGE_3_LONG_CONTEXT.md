@@ -42,7 +42,7 @@
 * **Воздух как в игре.** USSA-1976, сжатый ×0.8 по высоте, давление из таблицы, снятой в KSP, солнечный нагрев у земли 17–26 K. Экспонента `1.225 · exp(−h/5600)` из ранних черновиков больше не используется: у тропопаузы она ошибается в плотности на 25–40 %.
 * **Детали.** Все 238 деталей каталога (`ksp_parts_catalog.json`) с массами, тягой, кривыми `Isp`, drag-кубами и узлами из файлов игры. Пулы топлива по типу (LFO, LiquidFuel, Xenon, монотопливо), отстрел ступеней как в KSP.
 * **Аэродинамика.** Стоковые drag-кубы и кривые `Physics.cfg`, подъёмная сила корпуса и перьев по формулам KSP.
-* **Автопилот** как ascent guidance MechJeb: вертикальный подъём, кивок, гравитационный разворот, ограничение газа на Max-Q, MECO на целевом апоцентре, Кеплер до апоцентра (строка `TIME_WARP`), скругление узлом.
+* **Автопилот** как ascent guidance MechJeb: вертикальный подъём, кивок, гравитационный разворот, ограничение газа на Max-Q, MECO на целевом апоцентре, Кеплер до апоцентра (событие `TIME_WARP`, в тексте лога — `[TIME WARP]`), скругление узлом.
 * **Детекторы аварий** (порог — замеры в игре через kRPC, docs/09):
   * `ERR_AERO_FLIP` — угол атаки сверх того, что держат подвес, маховики и управляемые перья;
   * `ERR_ROLL_SPIN` — крен от одиночного пера, который маховики не держат дольше 1 с;
@@ -65,11 +65,11 @@ PYTHONPATH=src python -m simulator.batch run jobs.jsonl out.jsonl --workers 32 -
 
 ## 4. Как выглядит 1 пример в файле `long_context.jsonl`
 
-Реальный лог эталонной ракеты (FL-T400 + Terrier над FL-T800 + Swivel + 4 пера, нагрузка 1.2 т, орбита 85 км / 10°), как его выдаёт `format_flight_log()`:
+Реальный лог эталонной ракеты (FL-T400 + Terrier над FL-T800 + Swivel + 4 пера, нагрузка 1.2 т, орбита 85 км / 10°): строки телеметрии и `STATUS:` выдаёт `format_flight_log(result)`, а 2-строчную шапку (`[FLIGHT_LOG #...]` и `Mission: ... | Rocket: ...`) добавляет сериализатор датасета Stage 3 поверх `format_flight_log()` (используя канонические токены деталей и разделители `[STAGE_SEP]`):
 
 ```text
 [FLIGHT_LOG #1408]
-Mission: Target Orbit 85x85km, Inc=10.0 deg | Rocket: STG2(PAYLOAD_1.2T, FLT400, TERRIER) + STG1(DECOUPLER, FLT800, SWIVEL, FINS_BASIC SYM_X4)
+Mission: Target Orbit 85x85km, Inc=10.0 deg | Rocket: STG2(PAYLOAD_1.2T, TANK_FLT400, ENG_TERRIER) [STAGE_SEP] STG1(DECOUPLER, TANK_FLT800, ENG_SWIVEL, FINS_BASIC SYM_X4) [STAGE_SEP]
 T+000.0s: [LIFTOFF] Liftoff, TWR=1.71, stage 1
 T+000.0s: Alt=0.1km, Vel=0m/s, Pitch=90, AoA=0.0, RollRate=0.0, Q=0.0kPa, G=1.7, Thr=100%, Ap=0.1km, Stage=1
 T+005.0s: Alt=0.2km, Vel=37m/s, Pitch=90, AoA=0.1, RollRate=0.0, Q=0.7kPa, G=1.8, Thr=100%, Ap=0.2km, Stage=1
@@ -104,6 +104,11 @@ T+315.3s: [BURN_END] Orbit Ap=85.0 km, Pe=84.7 km, Inc=10.00 deg
 T+315.3s: [ORBIT] Stable orbit 84.7x85.0 km, inc 10.00 deg
 STATUS: ORBIT_SUCCESS.
 ```
+
+### 4.1. Спецификация пайплайна Stage 3 (параметры перед реализацией)
+* **Стартовый чекпоинт и контекст:** обучение стартует с `artifacts/checkpoints/stage2_midtrain/stage2_model.pt` (`seq_len=1024`, `rope_theta=10000.0` в [`src/model/config.py`](../src/model/config.py) и [`src/model/transformer.py`](../src/model/transformer.py)). Для длинных логов необходимо задать целевое окно (`2048` для быстрого MVP или `4096–8192` через YaRN/NTK-масштабирование `rope_theta`) с проверкой, что позиционные сдвиги не нарушают Этаж 5 (`FrozenStageAccumulatorLayer`).
+* **Инварианты Этажа 5 и токенизатора:** каждый документ в `.bin`-шарде оборачивается в `<s> ... </s>`. Если в шапке лога присутствуют канонические токены деталей (`PAYLOAD_*`, `TANK_*`, `ENG_*`, `SYM_X*`), ступени разделяются через `[STAGE_SEP]` и отделяются от последующей телеметрии граничным токеном (например, `[STAGE_SEP]` или `[CALC]`), чтобы паспорта `752..758` не протекали через лог. Коды `SIM_EXTRA_ERROR_CODES` (`ERR_CRASH`, `ERR_ALT_MISMATCH`, `ERR_MASS_LIMIT`, `ERR_INVALID_DESIGN`) остаются подсловами BPE (не пересобирая 8K-токенизатор).
+* **Баланс датасета:** перед сборкой фиксируются целевые доли успешных орбитальных миссий и аварийных логов (`ERR_AERO_FLIP`, `ERR_LOW_TWR`, `ERR_DV_SHORT`, `ERR_NO_CONTROL`, `ERR_INC_MISMATCH`, `ERR_ALT_MISMATCH`), а также доля Data Replay из Stage 1–2 против катастрофического забывания.
 
 ---
 

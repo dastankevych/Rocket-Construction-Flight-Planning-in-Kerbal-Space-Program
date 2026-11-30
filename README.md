@@ -24,7 +24,8 @@
 │   ├── 07_STAGE_7_RLVR_AND_DEMO.md
 │   ├── 08_PARTS_AND_CONSTANTS_REFERENCE.md
 │   ├── 09_SIMULATOR_DESIGN_DECISIONS.md
-│   └── reports/               # Итоги завершённых этапов (Stage 1, Stage 2)
+│   ├── 10_SIMULATOR_GUIDE.md
+│   └── reports/               # Отчёты этапов (Stage 1, Stage 2, переход симулятора на 238 деталей)
 │
 ├── src/
 │   ├── simulator/             # 3D-физика Кербина (kerbin_sim.py, constants.py, parts.py)
@@ -154,7 +155,9 @@ trainer = GRPOTrainer(..., reward_funcs=[make_grpo_reward()],
 
 ---
 
-## Сборка претрейн-датасета и запуск в датацентре (GPU Docker)
+## Сборка претрейн-датасета и запуск Stage 1 в датацентре (GPU Docker)
+
+> Для **Этапа 2 (Midtrain)** локальная сборка датасета, Colab GPU и стратифицированный эвал описаны в [STAGE_2_MIDTRAIN_REPORT.md](docs/reports/STAGE_2_MIDTRAIN_REPORT.md) (`python -m data.midtrain_dataset`, `scripts/colab_run_stage2.py`, `python -m eval.midtrain_eval`). Ниже приведён сценарий для Stage 1.
 
 ### 1. Локальная сборка среднего корпуса (~100–150 МБ) и упаковка в `uint16` `.bin`
 ```bash

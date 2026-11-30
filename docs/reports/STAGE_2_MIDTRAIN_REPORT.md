@@ -207,10 +207,10 @@ model.configure_trainable_parameters()  # гарантирует requires_grad=F
 * Юнит-тесты (11 тестов): [`tests/test_stage2_midtrain.py`](../../tests/test_stage2_midtrain.py)
 * Colab-ноутбук и CLI-раннер: [`notebooks/stage2_midtrain_colab.ipynb`](../../notebooks/stage2_midtrain_colab.ipynb), [`scripts/colab_run_stage2.py`](../../scripts/colab_run_stage2.py)
 
-### Состояние проверок и известный нюанс репозитория
+### Состояние проверок (после ребейза на `main` @ `52df881`)
 * **`ruff check` (по всем файлам Этапа 2 + `physics_layers.py` + `colab_run_stage2.py`):** 0 ошибок.
-* **`pytest`:** `145 passed, 1 xfailed` (при исключении `test_simulator_and_exporter_build_the_same_rockets`).
-* **Известный предсуществующий нюанс коммита `66e04db`:** тест `tests/test_craft_export.py::test_simulator_and_exporter_build_the_same_rockets` падает с `KeyError: 'TANK_OSCARB'` в [`src/demo/craft_export.py`](../../src/demo/craft_export.py), потому что коммит `66e04db` расширил симулятор `Vehicle`/`stage_layout` на все 238 деталей, а экспортёр `.craft` для Этапа 7 ещё маппит только 19 MVP-деталей. В рамках Этапа 2 [`craft_export.py`](../../src/demo/craft_export.py) намеренно не изменялся.
+* **`pytest` (полный прогон без исключений):** **`161 passed, 1 xfailed`**.
+* **Синхронизация с обновлением 238-детального экспорта (`52df881`):** на исходной базе `66e04db` предсуществующий тест `tests/test_craft_export.py::test_simulator_and_exporter_build_the_same_rockets` падал с `KeyError: 'TANK_OSCARB'`, так как [`src/demo/craft_export.py`](../../src/demo/craft_export.py) ещё не покрывал все 238 деталей. В `207af29` (`52df881`) экспорт `.craft` и симулятор синхронизированы для всего каталога без изменений паспортных полей (`0` диффов по массе/тяге/`Isp`/цене), поэтому после ребейза весь сьют проходит целиком. [`craft_export.py`](../../src/demo/craft_export.py) в рамках Этапа 2 не изменялся.
 
 ### Воспроизведение и переход к Этапу 3
 ```bash

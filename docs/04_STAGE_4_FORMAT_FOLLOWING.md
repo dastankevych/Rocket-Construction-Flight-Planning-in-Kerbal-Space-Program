@@ -76,8 +76,8 @@
 <flight_plan>
 {
   "launch_azimuth_deg": 80,
-  "gravity_turn_start_m": 7500,
-  "initial_pitch_deg": 9,
+  "gravity_turn_start_m": 1000,
+  "initial_pitch_deg": 16,
   "max_q_throttle_pct": 75,
   "milestone_burns": [
     {

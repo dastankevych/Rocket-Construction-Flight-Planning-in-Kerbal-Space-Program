@@ -25,8 +25,8 @@
 
 | Этап | Короткий текст для стикера | Суть этапа по-человечески | Детальная спека |
 | :--- | :--- | :--- | :--- |
-| **🟢 1. Pretrain** | `FineWeb-Edu (physics/space subset) + Wikipedia Rocketry + OpenWebMath (BPE 8k vocab) + Weight-Compiled Physics Layers (5 & 6)` | Учим модель с нуля языку физики и математики на компактном словаре 8K, предварительно вшив и заморозив два технических слоя-калькулятора. | [01_STAGE_1_PRETRAIN.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/01_STAGE_1_PRETRAIN.md) |
-| **🟡 2. Midtrain** | `KSP Wiki dump + KerbalX .craft parts parser + synthetic stage calculators (Tsiolkovsky dV, TWR)` | Погружаем модель в мир KSP: характеристики деталей, реальные корабли игроков и расчёт статики ступеней. | [02_STAGE_2_MIDTRAIN.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/02_STAGE_2_MIDTRAIN.md) |
+| **🟢 1. Pretrain** | `FineWeb-Edu (physics/space subset) + Wikipedia Rocketry + OpenWebMath (BPE 8k vocab) + Weight-Compiled Physics Layers (5 & 6)` | Учим модель с нуля языку физики и математики на компактном словаре 8K, предварительно вшив и заморозив два технических слоя-калькулятора. *(✅ Завершён, [STAGE_1_PRETRAIN_REPORT.md](reports/STAGE_1_PRETRAIN_REPORT.md))* | [01_STAGE_1_PRETRAIN.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/01_STAGE_1_PRETRAIN.md) |
+| **🟡 2. Midtrain** | `KSP Wiki dump + VAB .craft parts parser (238 KSP parts) + synthetic stage calculators (Tsiolkovsky dV, TWR)` | Погружаем модель в мир KSP: характеристики всех 238 деталей, реальные корабли из KSP и точная привязка слоёв 7–12 к калькулятору Этажей 5–6. *(✅ Завершён, [STAGE_2_MIDTRAIN_REPORT.md](reports/STAGE_2_MIDTRAIN_REPORT.md))* | [02_STAGE_2_MIDTRAIN.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/02_STAGE_2_MIDTRAIN.md) |
 | **🟠 3. Long Context** | `Event-driven 3D flight logs: dense telemetry on burns & Max-Q + analytical Time-Warp on orbits (4k-8k ctx)` | Учим анализировать длинные логи полётов (плотная 3D-телеметрия в атмосфере и на манёврах + сжатый `Time Warp` в вакууме). | [03_STAGE_3_LONG_CONTEXT.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/03_STAGE_3_LONG_CONTEXT.md) |
 | **🌸 4. Format Following** | `Strict JSON-to-JSON: Mission spec (milestones[], budget, available_parts[]) -> <rocket> stages + <flight_plan> burns` | Приучаем модель принимать строгий JSON-контракт миссии и отдавать идеально парсимый JSON чертежа и плана полёта. | [04_STAGE_4_FORMAT_FOLLOWING.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/04_STAGE_4_FORMAT_FOLLOWING.md) |
 | **🟣 5. Preference Opt** | `RFT (Rejection Sampling) / DPO: score candidates with 3D Python sim -> keep cheapest/3D-stable or pair Best vs Flawed` | Отбираем дешёвые, лёгкие и стабильные в 3D ракеты вместо дорогих и опасных (без людей-разметчиков — судит симулятор). | [05_STAGE_5_PREFERENCE_OPTIMIZATION_RFT_DPO.md](file:///Users/daniil.stankevych/Code/Hw/RLDL/model/docs/05_STAGE_5_PREFERENCE_OPTIMIZATION_RFT_DPO.md) |
@@ -92,8 +92,8 @@
   },
   "flight_plan": {
     "launch_azimuth_deg": 80,
-    "gravity_turn_start_m": 7500,
-    "initial_pitch_deg": 9,
+    "gravity_turn_start_m": 1000,
+    "initial_pitch_deg": 16,
     "max_q_throttle_pct": 75,
     "milestone_burns": [
       {"milestone_idx": 0, "trigger": "AT_APOAPSIS", "attitude": "PROGRADE", "action": "CIRCULARIZE", "target_pe_km": 85}
@@ -121,8 +121,8 @@
 * **Размер скрытого состояния (`d_model`):** 768.
 * **Количество голов внимания (`num_heads`):** 12 (размерность головы `d_head = 64`).
 * **Размер промежуточного слоя FFN (`d_ff`):** 2048.
-* **Окно контекста:** 1024–2048 базовое, расширяемое до 4096–8192 на этапе Long Context.
-* **Итого параметров:** ~100M (12 слоёв × ~7.8M + 6.3M эмбеддингов $\approx 100\text{M}$).
+* **Окно контекста:** 1024 базовое (Stage 1–2), расширяемое до 2048–8192 на этапе Long Context (`config.max_seq_len` / `RoPE`).
+* **Итого параметров:** целевой бюджет `~100M`; фактическая конфигурация в Stage 1–2 (`RocketTransformer`): **`77 087 107` (~77.1M)** параметров (6.29M tied embeddings + 12 слоёв + 643 замороженных параметра Этажей 5–6).
 
 ---
 
@@ -147,7 +147,7 @@
 3. **🔧 Этаж 5 — «Бухгалтер-Сумматор» (Замороженный Attention-слой):**
    Заданная матрицами единичных весов голова внимания пробегает по всем деталям текущей ступени (после последнего разделителя, с учётом `SYM_X*`) и **абсолютно точно суммирует** их характеристики в ячейки паспорта `759..764`: `[stage_m_wet / 10, stage_m_dry / 10, stage_thrust_asl / 1000, stage_thrust_vac / 1000, stage_isp_vac / 400, stage_cost / 10000]`.
 4. **🔧 Этаж 6 — «Физик-Калькулятор» (Замороженный FFN-блок):**
-   Берёт готовые суммы из ячеек `759..764` и прогоняет через точные физические формулы (заранее скомпилированные/дистиллированные в этот FFN-блок до ошибки `< 0.0001`):
+   Берёт готовые суммы из ячеек `759..764` и вычисляет в замороженном слое `FrozenPhysicsCalculatorLayer` аналитические формулы в `float32` (без аппроксимации и погрешности дистилляции):
    * Стартовая тяговооружённость: $\text{TWR} = \frac{F}{M_{\text{wet}} \cdot 9.81}$
    * Запас скорости по Циолковскому: $\Delta v = I_{sp} \cdot 9.81 \cdot \ln\left(\frac{M_{\text{wet}}}{M_{\text{dry}}}\right)$
    * Пиковая перегрузка: $G_{\max} = \frac{F}{M_{\text{dry}} \cdot 9.81}$

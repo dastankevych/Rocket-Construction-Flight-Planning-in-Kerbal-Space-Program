@@ -581,6 +581,7 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
     sin_kick = math.cos(math.radians(kick))
     phase, verdict, detail = "VERTICAL", None, ""
     log: list[dict] = []
+    circ_log: list[dict] = []
     events: list[tuple[float, str]] = []
     staged, presses, seen_thrust = 0, 1, False
     t0 = sc.ut
@@ -648,11 +649,19 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
                 seen_thrust = True
             elif presses < 4 and (seen_thrust or (presses >= 2 and now - last_press > 1.5)):
                 before = len(vessel.parts.all)
+                ctrl_before = _controlling_name(vessel)
                 vessel.control.activate_next_stage()
                 time.sleep(0.3)
                 expected_parts -= before - len(vessel.parts.all)
                 presses, seen_thrust, last_press = presses + 1, False, now
                 events.append((elapsed, f"STAGE press {presses}"))
+                # After a split KSP can move the vessel's reference transform off the command part:
+                # `direction` then jumps ~85 deg with no rotation (KSPZOO_KICKBACK: turn rate 6
+                # deg/s), and the autopilot turns the real ship to null that phantom error and
+                # tumbles it. Put control back on the command part, as a pilot would.
+                fixed = _control_from_command_part(vessel)
+                if fixed or ctrl_before != _controlling_name(vessel):
+                    events.append((elapsed, f"control {ctrl_before} -> {_controlling_name(vessel)}"))
 
             # --- failure detectors
             # Angle between the nose and the airspeed vector, both in Kerbin's rotating frame
@@ -666,7 +675,11 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
             g_now = g_flight.g_force
             if lifted:
                 max_g_seen = max(max_g_seen, g_now)
-            roll_rate = math.degrees(v_dot(vessel.angular_velocity(ref), axis))
+            omega = vessel.angular_velocity(ref)
+            roll_rate = math.degrees(v_dot(omega, axis))
+            # Pitch/yaw rate: a real tumble needs one; a jump in `direction` without it is the
+            # reference transform moving (staging), not the ship turning.
+            turn_rate = math.degrees(v_norm(v_sub(omega, v_scale(axis, v_dot(omega, axis)))))
             n_now = len(vessel.parts.all)
             flip_since = (flip_since or now) if lifted and q > 2_000.0 and abs(aoa) > 45.0 else None
             if not lifted and elapsed > 20.0:
@@ -715,6 +728,8 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
                     "aoa_deg": aoa,
                     "ap_error_deg": ap.error,
                     "roll_dps": roll_rate,
+                    "turn_dps": turn_rate,
+                    "n_parts": n_now,
                     "g_force": g_now,
                     "throttle": throttle,
                     "thrust_n": vessel.thrust,
@@ -733,7 +748,7 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
                 fail("ERR_CRASH", "timed out in the atmosphere")
             time.sleep(period)
         if verdict is None:
-            verdict, detail = circularize(sc, vessel, body, target_alt, events, t0)
+            verdict, detail = circularize(sc, vessel, body, target_alt, events, t0, circ_log)
     except Exception as exc:  # noqa: BLE001 - a destroyed vessel invalidates every kRPC handle
         if verdict is None:
             verdict, detail = "ERR_CRASH", f"vessel destroyed ({type(exc).__name__})"
@@ -759,11 +774,41 @@ def run_flight(sc, craft: str, rocket: dict, plan: dict, mission: dict, period: 
         "max_q_alt_m": maxq["alt_m"],
         "drag_ratio": ratio_summary([r for r in log if r["q_pa"] > 1000.0], "drag_ratio"),
         "log": log,
+        "circ_log": circ_log,
     }
 
 
-def circularize(sc, vessel, body, target_alt: float, events: list, t0: float) -> tuple[str, str]:
-    """Warp to apoapsis and burn prograde until the periapsis reaches the target."""
+def _controlling_name(vessel) -> str:
+    try:
+        return vessel.parts.controlling.name
+    except Exception:  # noqa: BLE001 - no controlling part
+        return "?"
+
+
+def _control_from_command_part(vessel) -> bool:
+    """Make the top-most command part (pod / probe core) the control point; True if it moved."""
+    try:
+        cmds = [m.part for m in vessel.parts.modules_with_name("ModuleCommand")]
+        if not cmds:
+            return False
+        top = max(cmds, key=lambda p: p.position(vessel.reference_frame)[1])
+        if vessel.parts.controlling == top:
+            return False
+        vessel.parts.controlling = top
+        return True
+    except Exception:  # noqa: BLE001 - best effort: keep flying
+        return False
+
+
+def circularize(
+    sc, vessel, body, target_alt: float, events: list, t0: float, circ_log: list | None = None
+) -> tuple[str, str]:
+    """Warp to apoapsis and burn prograde until the periapsis reaches the target.
+
+    `circ_log` (if given) gets a 1-s record of the burn: altitude, orbital speed, Ap/Pe, thrust,
+    mass, the angle of the nose above the horizon and the autopilot error, so the simulator's
+    circularization can be compared with the game's (KSPZOO_HEAVY, docs/09).
+    """
     orbit = vessel.orbit
     mu = body.gravitational_parameter
     r_ap = orbit.apoapsis
@@ -781,8 +826,27 @@ def circularize(sc, vessel, body, target_alt: float, events: list, t0: float) ->
     while sc.ut < start:
         time.sleep(0.05)
     no_thrust_since = None
+    next_rec = sc.ut
+    surf = vessel.surface_reference_frame
     while True:
         pe, apo = orbit.periapsis_altitude, orbit.apoapsis_altitude
+        if circ_log is not None and sc.ut >= next_rec:
+            next_rec = sc.ut + 1.0
+            d = vessel.direction(surf)  # (up, north, east)
+            circ_log.append(
+                {
+                    "t": sc.ut - t0,
+                    "alt_m": vessel.flight().mean_altitude,
+                    "orb_speed_ms": orbit.speed,
+                    "ap_m": apo,
+                    "pe_m": pe,
+                    "thrust_n": vessel.thrust,
+                    "throttle": vessel.control.throttle,
+                    "mass_kg": vessel.mass,
+                    "nose_above_horizon_deg": math.degrees(math.asin(max(-1.0, min(1.0, d[0])))),
+                    "ap_error_deg": ap.error,
+                }
+            )
         if pe >= min(target_alt, apo) - 300.0:
             break
         if vessel.available_thrust <= 0.0:
